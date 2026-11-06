@@ -85,3 +85,24 @@ def test_non_admin_cannot_probe_tools(client):
     connection, _ = client
     response = connection.post("/api/v1/admin/models/test/test-tools", headers=ORIGIN)
     assert response.status_code == 403
+
+
+def test_deepseek_forced_probe_uses_non_thinking_mode(client):
+    connection, app = client
+    identifier = configured_model(connection, app)
+    connection.portal.call(app.state.db.execute,
+                           "UPDATE model_configs SET base_url='https://api.deepseek.com/v1' WHERE id=%s", (identifier,))
+
+    class Model:
+        def bind_tools(self, *args, **kwargs):
+            return self
+
+        def bind(self, *, extra_body):
+            assert extra_body == {"thinking": {"type": "disabled"}}
+            return self
+
+        async def ainvoke(self, message):
+            return SimpleNamespace(tool_calls=[{"name": "verify_tool_support", "args": {"value": "ok"}}])
+
+    app.state.runtime.model_factory = lambda config: Model()
+    assert connection.post(f"/api/v1/admin/models/{identifier}/test-tools", headers=ORIGIN).json()["success"] is True

@@ -1,6 +1,7 @@
 """Administrator endpoints for persistent model settings and bounded connection probes."""
 
 import asyncio
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 from psycopg.errors import UniqueViolation
@@ -118,7 +119,13 @@ async def probe_tools(identifier: str, request: Request) -> dict:
     try:
         async with asyncio.timeout(20):
             model = request.app.state.runtime.model_factory(config.model_copy(update={"max_output_tokens": 128}))
-            response = await model.bind_tools([tool], tool_choice=name).ainvoke(
+            probe = model.bind_tools([tool], tool_choice=name)
+            endpoint = urlsplit(config.base_url)
+            if (config.protocol == "openai" and endpoint.scheme == "https"
+                    and endpoint.hostname == "api.deepseek.com" and endpoint.port in (None, 443)):
+                # DeepSeek rejects forced tool_choice while thinking is enabled.
+                probe = probe.bind(extra_body={"thinking": {"type": "disabled"}})
+            response = await probe.ainvoke(
                 "请调用 verify_tool_support，参数 value 为 ok。"
             )
             calls = response.tool_calls
