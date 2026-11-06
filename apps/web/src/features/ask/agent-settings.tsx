@@ -25,6 +25,7 @@ export type Agent = {
 };
 type Model = { id: string; name: string };
 type Resource = { id: string; name: string; enabled?: boolean };
+type ModelRoute = { primary_model: string; enabled: boolean; consented: boolean; unavailable: boolean };
 type Bindings = {
   knowledge_ids: string[];
   skill_ids: string[];
@@ -61,6 +62,7 @@ export function AgentSettings({
   const [memoryEnabled, setMemoryEnabled] = useState(false);
   const [webEnabled, setWebEnabled] = useState(false);
   const [modelRouting, setModelRouting] = useState(false);
+  const [routes, setRoutes] = useState<ModelRoute[]>([]);
   const [webMode, setWebMode] = useState<"tavily" | "openai_native">("tavily");
   const [bindings, setBindings] = useState<Bindings>(emptyBindings);
   const [resourcesReady, setResourcesReady] = useState(false);
@@ -75,6 +77,14 @@ export function AgentSettings({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [team, setTeam] = useState<TeamMember[]>([]);
+  const routeReady = routes.some((route) => route.primary_model === model && route.enabled && route.consented && !route.unavailable);
+  useEffect(() => {
+    if (showEditor) {
+      api<{ items: ModelRoute[] }>("/model-routes")
+        .then((result) => setRoutes(result.items))
+        .catch((reason) => { setRoutes([]); setError(reason.message); });
+    }
+  }, [showEditor]);
   useEffect(() => {
     Promise.all([
       api<{ items: Resource[] }>("/capabilities/knowledge"),
@@ -117,6 +127,7 @@ export function AgentSettings({
     setBusy(true);
     setError("");
     try {
+      if (modelRouting && !routeReady) throw new Error("请先在设置 → 模型路由中配置并确认此模型的路由，或取消使用模型路由后保存。");
       await api(editing ? `/agents/${editing.id}` : "/agents", {
         method: editing ? "PUT" : "POST",
         body: JSON.stringify({
@@ -293,8 +304,9 @@ export function AgentSettings({
           <small>联网会将相关内容发送给所选服务商，调用可能产生费用。</small>
         </label>
         <label className="agent-checkbox"><input type="checkbox" checked={modelRouting}
+          disabled={!modelRouting && !routeReady}
           onChange={e => setModelRouting(e.target.checked)}/>使用模型路由
-          <small>请先在设置中确认当前候选接收方，发布时固定路由修订。</small></label>
+          <small>{routeReady ? "已配置并确认当前候选接收方，发布时固定路由修订。" : "此模型暂无已确认的可用路由。可取消勾选以直接使用当前模型，或先到设置 → 模型路由配置并确认。"}</small></label>
         {webEnabled && (
           <label>
             联网方式

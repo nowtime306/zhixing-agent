@@ -83,6 +83,41 @@ async def test_other_app_is_not_contaminated():
     assert restricted is not normal
 
 
+async def test_browser_recording_opt_in_keeps_other_execution_paused(monkeypatch):
+    async def fetch(*args):
+        return []
+
+    @asynccontextmanager
+    async def slot(*args, **kwargs):
+        yield
+
+    monkeypatch.setattr("app.maintenance.request_slot", slot)
+    app = create_app(Settings(restricted_execution=True, browser_skills_enabled=True))
+    app.state.db = SimpleNamespace(fetch=fetch)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        # Status and opted-in recording reach their normal authentication checks.
+        assert (await client.get("/api/v1/browser-skills/status")).status_code == 401
+        assert (await client.post("/api/v1/browser-skills/recordings")).status_code != 503
+        response = await client.post("/api/v1/agent-evaluations/runs")
+        assert response.status_code == 503 and response.json()["error"]["code"] == CODE
+
+
+async def test_browser_status_is_readable_without_execution_opt_in(monkeypatch):
+    async def fetch(*args):
+        return []
+
+    @asynccontextmanager
+    async def slot(*args, **kwargs):
+        yield
+
+    monkeypatch.setattr("app.maintenance.request_slot", slot)
+    app = create_app(Settings(restricted_execution=True))
+    app.state.db = SimpleNamespace(fetch=fetch)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get("/api/v1/browser-skills/status")).status_code == 401
+        assert (await client.post("/api/v1/browser-skills/recordings")).status_code == 503
+
+
 async def test_management_and_ask_transport_can_reach_handlers(monkeypatch):
     # Admission unit: harmless callbacks stand for downstream auth/CRUD/Ask code, not a real Ask acceptance claim.
     @asynccontextmanager

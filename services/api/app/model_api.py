@@ -96,6 +96,56 @@ async def probe(identifier: str, request: Request) -> dict:
     }
 
 
+@router.post("/{identifier}/test-tools")
+async def probe_tools(identifier: str, request: Request) -> dict:
+    """Verify a harmless function call before declaring tool support for this revision."""
+    await administrator(request)
+    registry = request.app.state.models
+    config = await registry.get(identifier, enabled_only=False)
+    if config.kind not in {"chat", "vision"} or config.protocol not in {"openai", "anthropic"}:
+        fail(422, "MODEL_PROBE_UNSUPPORTED", "此模型协议尚未适配工具调用检测")
+    name = "verify_tool_support"
+    tool = {
+        "name": name,
+        "description": "验证工具调用协议，只返回固定参数，无外部操作。",
+        "parameters": {
+            "type": "object",
+            "properties": {"value": {"type": "string", "enum": ["ok"]}},
+            "required": ["value"],
+            "additionalProperties": False,
+        },
+    }
+    try:
+        async with asyncio.timeout(20):
+            model = request.app.state.runtime.model_factory(config.model_copy(update={"max_output_tokens": 128}))
+            response = await model.bind_tools([tool], tool_choice=name).ainvoke(
+                "请调用 verify_tool_support，参数 value 为 ok。"
+            )
+            calls = response.tool_calls
+            success = len(calls) == 1 and calls[0]["name"] == name and calls[0]["args"] == {"value": "ok"}
+    except Exception:
+        success = False
+    if not success:
+        return {"success": False, "message": "未收到有效工具调用，请检查模型与协议支持；原能力声明已保留"}
+    async with registry.database.pool.connection() as connection:
+        await connection.execute("SELECT pg_advisory_xact_lock(710015)")
+        changed = await (
+            await connection.execute(
+                "UPDATE model_configs SET revision=revision+1,updated_at=now() "
+                "WHERE id=%s AND revision=%s RETURNING id",
+                (identifier, config.revision),
+            )
+        ).fetchone()
+        if not changed:
+            fail(409, "MODEL_REVISION_CONFLICT", "检测期间配置已更改，请重新检测")
+        await connection.execute(
+            "INSERT INTO model_capability_declarations(model_id,supports_tools) VALUES(%s,true) "
+            "ON CONFLICT(model_id) DO UPDATE SET supports_tools=true",
+            (identifier,),
+        )
+    return {"success": True, "message": "工具调用检测通过，已更新能力声明；检测工具未执行外部操作"}
+
+
 @router.delete("/{identifier}")
 async def delete(identifier: str, request: Request) -> dict:
     """Remove future availability without touching historical model references."""

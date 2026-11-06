@@ -78,6 +78,11 @@ def test_native_mode_validation_and_snapshot(client):
         (model_id, model_id, "test", "http://unused", "", "chat", "openai", "openai"),
     )
     body = {"name": f"原生联网-{uuid4()}", "model_id": model_id, "web_enabled": True, "web_mode": "openai_native"}
+    connection.portal.call(
+        app.state.db.execute,
+        "INSERT INTO model_capability_declarations(model_id,supports_tools) VALUES(%s,true)",
+        (model_id,),
+    )
     assert connection.post("/api/v1/agents", json={**body, "model_id": "test"}, headers=ORIGIN).status_code == 422
     result = connection.post("/api/v1/agents", json=body, headers=ORIGIN)
     assert result.status_code == 201

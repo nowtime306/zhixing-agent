@@ -71,6 +71,7 @@ class Settings:
     evaluation_instance_id: str | None = None
     evaluation_platform_commit: str | None = None
     restricted_execution: bool = field(default=False, kw_only=True)
+    browser_skills_enabled: bool = field(default=False, kw_only=True)
     session_cookie_name: str = field(default="owner_agent_session", kw_only=True)
 
     def __post_init__(self) -> None:
@@ -93,6 +94,7 @@ class Settings:
             web_origin=os.getenv("WEB_ORIGIN", cls.web_origin),
             internal_api_url=os.getenv("PLATFORM_INTERNAL_API_URL", cls.internal_api_url),
             restricted_execution=os.getenv("RESTRICTED_EXECUTION", "false").lower() == "true",
+            browser_skills_enabled=os.getenv("BROWSER_SKILLS_ENABLED", "false").lower() == "true",
             work_enabled=os.getenv("WORK_ENABLED", "false").lower() == "true",
             ask_worker_enabled=os.getenv("ASK_WORKER_ENABLED", "true").lower() == "true",
             automation_enabled=os.getenv("AUTOMATION_ENABLED", "true").lower() == "true",

@@ -98,6 +98,7 @@ type Model = {
   id: string;
   name: string;
   supports_images?: boolean;
+  supports_tools?: boolean | null;
   native_search_mode?: string | null;
 };
 type Attachment = {
@@ -897,6 +898,13 @@ export function PlatformApp() {
                   role="alert"
                 >
                   {error}
+                </div>
+              )}
+              {selectedModel && searchAvailable && nativeSearch && selectedModel.supports_tools !== true && (
+                <div className="configuration-note" role="status">
+                  {isAdmin ? <button onClick={() => setSection("设置")}>
+                    联网搜索需要工具调用能力，请到模型设置点击“检测工具调用”。也可关闭联网继续普通对话。
+                  </button> : "此模型尚未确认工具调用能力，请联系管理员检测，或关闭联网继续普通对话。"}
                 </div>
               )}
               {!models.length && (

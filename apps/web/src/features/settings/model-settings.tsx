@@ -165,16 +165,17 @@ export function ModelSettings({
     );
   }
 
-  async function test(model: ModelRecord) {
+  async function test(model: ModelRecord, tools = false) {
     setBusy(model.id);
     setError("");
     setNotice("");
     try {
       const result = await api<{ success: boolean; message: string }>(
-        `/admin/models/${model.id}/test`,
+        `/admin/models/${model.id}/${tools ? "test-tools" : "test"}`,
         { method: "POST" },
       );
       await reload();
+      await onChanged();
       if (result.success) setNotice(result.message);
       else setError(result.message);
     } catch (error) {
@@ -387,6 +388,12 @@ export function ModelSettings({
                 >
                   {model.enabled ? "停用" : "启用"}
                 </button>
+                {["chat", "vision"].includes(model.kind) && ["openai", "anthropic"].includes(model.protocol) && (
+                  <button disabled={!!busy} onClick={() => void test(model, true)}
+                    title="发送一次无外部操作的工具调用请求，通过后更新能力声明，可能产生模型费用">
+                    检测工具调用
+                  </button>
+                )}
                 <button
                   disabled={
                     !!busy ||

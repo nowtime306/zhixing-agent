@@ -15,7 +15,7 @@ BLOCKED = {
     "repository_actions": {"prepare", "decide", "check", "evidence"},
     "work_run_api": {"start", "decide", "resume_run", "recovery_request"},
     "browser_api": {"create", "action", "renew", "close", "review"},
-    "browser_skill_api": {"start", "stop", "cancel", "status"},
+    "browser_skill_api": {"start", "stop", "cancel"},
     "operations_jobs_api": {"schedule", "enqueue"},
     "evaluation_api": {"experiment"},
     "agent_evaluation_platform_api": {"create_run"},
@@ -56,7 +56,7 @@ def leaves(routes):
             yield route
 
 
-def install_gate(application: FastAPI) -> None:
+def install_gate(application: FastAPI, *, browser_skills_enabled: bool = False) -> None:
     """Freeze required endpoint identities; new/missing identities require review."""
     routes = list(leaves(application.routes))
     expected = {(module, name) for module, names in BLOCKED.items() for name in names}
@@ -65,6 +65,9 @@ def install_gate(application: FastAPI) -> None:
     # New routes require manual review of this list before release.
     if not expected <= actual:
         raise ValueError("Restricted execution endpoint identities changed")
+    blocked = expected - {
+        ("browser_skill_api", name) for name in BLOCKED["browser_skill_api"] if browser_skills_enabled
+    }
 
     @application.middleware("http")
     async def execution_gate(request, call_next):
@@ -72,7 +75,7 @@ def install_gate(application: FastAPI) -> None:
             matched, _ = route.matches(request.scope)
             if matched == Match.FULL:
                 identity = (route.endpoint.__module__.rsplit(".", 1)[-1], route.endpoint.__name__)
-                if identity in expected:
+                if identity in blocked:
                     return JSONResponse({"error": {"code": CODE, "message": MESSAGE}}, status_code=503)
                 break
         return await call_next(request)

@@ -154,7 +154,7 @@ def create_app(
                 from app.browser_skill_runtime import BrowserSkillRuntime
 
                 app.state.browser_skills = BrowserSkillRuntime(database, settings.data_dir)
-                if not settings.restricted_execution:
+                if not settings.restricted_execution or settings.browser_skills_enabled:
                     await app.state.browser_skills.recover()
                 encrypted = await database.fetch(
                     "SELECT 1 FROM model_configs WHERE api_key_ciphertext<>'' "
@@ -488,7 +488,7 @@ def create_app(
     if settings.restricted_execution:
         from app.execution_policy import install_gate
 
-        install_gate(app)
+        install_gate(app, browser_skills_enabled=settings.browser_skills_enabled)
     return app
 
 
@@ -569,6 +569,7 @@ def register_routes(app: FastAPI) -> None:
                 "id": row["id"],
                 "name": row["name"],
                 "supports_images": image_input(config),
+                "supports_tools": row["supports_tools"],
                 "native_search_mode": native_search_mode(config),
             }
 
@@ -778,6 +779,14 @@ def register_runs(app: FastAPI) -> None:
             and (model.provider != "openai" or model.protocol != "openai")
         ):
             fail(422, "WEB_MODE_UNSUPPORTED", "OpenAI 原生联网需要 OpenAI 服务商的聊天模型")
+        if (
+            snapshot.get("ask_native_mode") or snapshot.get("web_enabled")
+            or snapshot.get("memory_enabled") or snapshot.get("team_pins")
+            or any(snapshot.get(key) for key in ("knowledge_ids", "skill_ids", "mcp_ids", "workflow_version_ids"))
+        ):
+            from app.model_capabilities import require_tools
+
+            require_tools(model)
         try:
             async with app.state.db.pool.connection() as connection:
                 locked = await connection.execute(
