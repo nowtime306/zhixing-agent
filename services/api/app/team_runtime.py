@@ -14,10 +14,10 @@ from langgraph.types import Command
 from app.errors import APIError, fail
 from app.graphs import build_ask
 from app.harness import RunGuard
+from app.native_search import model_search_tools
 from app.team_config import subset
 from app.team_context import active_member
 from app.token_estimates import output_reserve
-from app.web_search import search_tool
 from app.work_shared_budget_guard import WorkSharedBudgetGuard
 
 WORK_SHARED_BUDGET_GUARD = 'native-work-model-tool-v1'
@@ -108,7 +108,6 @@ class TeamRun:
                     scope="team:" + name,
                     expected=child.get("route_pin"),
                     tools=True,
-                    openai_native=bool(child.get("web_enabled") and child.get("web_mode") == "openai_native"),
                 )
             self.configs[name] = config
             config = config.model_copy(update={"max_output_tokens": min(output_reserve(config), 8192)})
@@ -124,11 +123,7 @@ class TeamRun:
                 usage_context={"id": self.run, "mode": self.mode, "lease_token": self.lease},
             )
             if child.get("web_enabled"):
-                tools.append(
-                    {"type": "web_search"}
-                    if child["web_mode"] == "openai_native"
-                    else search_tool(self.database, self.models.vault, self.owner, UUID(child["id"]))
-                )
+                tools.extend(model_search_tools(self.database, config, self.owner, agent=UUID(child["id"])))
 
             from app.model_capabilities import require_tools
 

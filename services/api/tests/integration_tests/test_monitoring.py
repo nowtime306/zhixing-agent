@@ -163,3 +163,18 @@ def test_rule_limit_serializes_concurrent_creates_and_cursor_is_bounded(client):
     listed = c.get(PREFIX+"/alerts/rules").json()
     assert len(listed["items"]) == 50 and listed["next_cursor"] is None
     assert c.get(PREFIX+"/alerts/rules?before=bad").status_code == 422
+
+
+def test_sampler_respects_maintenance_and_reports_disabled_services(client):
+    connection, app = client
+    connection.portal.call(app.state.db.execute, "DELETE FROM monitor_samples")
+    connection.portal.call(app.state.db.execute, "UPDATE platform_maintenance SET active=true WHERE singleton")
+    try:
+        connection.portal.call(tick, app.state.db, app.state.settings)
+        assert connection.portal.call(app.state.db.fetch, "SELECT * FROM monitor_samples") == []
+    finally:
+        connection.portal.call(app.state.db.execute, "UPDATE platform_maintenance SET active=false WHERE singleton")
+    connection.portal.call(tick, app.state.db, app.state.settings)
+    sample = connection.portal.call(app.state.db.fetch, "SELECT snapshot FROM monitor_samples")[0]["snapshot"]
+    assert sample["configured_services"] == {"api": True, "ask": False, "work": False}
+    assert sample["host"]["disk_total"] > 0

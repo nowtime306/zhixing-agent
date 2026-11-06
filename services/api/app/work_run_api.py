@@ -23,7 +23,6 @@ from app.model_catalog import supports_chat
 from app.operation_journal import receipts
 from app.permissions import require_account
 from app.security import identity
-from app.web_search import ensure_available
 from app.work_artifacts import WorkArtifacts
 from app.work_network import domain, policy
 from app.workspace_rpc import parts
@@ -167,7 +166,6 @@ async def start(identifier: UUID, body: StartWork, request: Request) -> dict:
                 expected=snapshot.get("route_pin"),
                 tools=True,
                 connection=connection,
-                openai_native=bool(snapshot.get("web_enabled") and snapshot.get("web_mode") == "openai_native"),
             )
             effective_model = selected.id
             snapshot["route_selection_id"] = str(selected.route_selection_id)
@@ -177,12 +175,13 @@ async def start(identifier: UUID, body: StartWork, request: Request) -> dict:
         model = await cursor.fetchone()
         if not model or not supports_chat(model["kind"], model["protocol"]):
             fail(422, "MODEL_UNAVAILABLE", "请选择启用的聊天模型")
-        if snapshot.get("web_enabled"):
-            if snapshot.get("web_mode") == "openai_native":
-                if model["provider"] != "openai" or model["protocol"] != "openai":
-                    fail(422, "WEB_MODE_UNSUPPORTED", "OpenAI 原生联网需要 OpenAI 服务商的聊天模型")
-            else:
-                await ensure_available(request.app.state.db)
+        if "web_enabled" in snapshot:
+            from app.model_capabilities import native_search_mode
+
+            config = await request.app.state.models.get(effective_model)
+            snapshot["web_search_mode"] = (
+                (native_search_mode(config) or "bound_resources") if snapshot["web_enabled"] else None
+            )
         cursor = await connection.execute(
             "SELECT 1 FROM work_queue_runs WHERE task_id=%s "
             "AND status IN ('PENDING','RUNNING','WAITING_APPROVAL','PAUSED')",

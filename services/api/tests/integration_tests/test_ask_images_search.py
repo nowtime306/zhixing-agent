@@ -6,6 +6,7 @@ import json
 from uuid import uuid4
 
 import httpx
+import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from PIL import Image
@@ -35,6 +36,8 @@ def model(connection, app, *, images=True, deepseek=False):
             None if deepseek else images,
         ),
     )
+    connection.portal.call(app.state.db.execute,
+        "INSERT INTO model_capability_declarations(model_id,supports_tools) VALUES(%s,true)", (identifier,))
     return identifier
 
 
@@ -94,7 +97,8 @@ def test_image_upload_real_content_history_and_model_selection(client):
     connection.portal.call(app.state.db.execute, "DELETE FROM model_configs WHERE id=%s", (selected,))
 
 
-def test_flash_provider_search_defaults_on_and_sends_provider_request(client, monkeypatch):
+@pytest.mark.parametrize("legacy_agent", [False, True])
+def test_flash_provider_search_defaults_on_and_sends_provider_request(client, monkeypatch, legacy_agent):
     connection, app = client
     selected = model(connection, app, deepseek=True)
     metadata = next(item for item in connection.get("/api/v1/models").json()["items"] if item["id"] == selected)
@@ -124,7 +128,13 @@ def test_flash_provider_search_defaults_on_and_sends_provider_request(client, mo
             AIMessage(content="已搜索，来源 https://example.org/news"),
         ]
     )
-    conversation = connection.post("/api/v1/conversations", json={"title": "官方搜索"}, headers=ORIGIN).json()["id"]
+    body = {"title": "官方搜索"}
+    if legacy_agent:
+        created = connection.post("/api/v1/agents", headers=ORIGIN,
+            json={"name": "旧联网配置", "model_id": selected, "web_enabled": True, "web_mode": "tavily"})
+        assert created.status_code == 201, created.text
+        body["agent_id"] = created.json()["id"]
+    conversation = connection.post("/api/v1/conversations", json=body, headers=ORIGIN).json()["id"]
     response = connection.post(
         f"/api/v1/conversations/{conversation}/runs", json={"message": "今天新闻", "model_id": selected}, headers=ORIGIN
     )

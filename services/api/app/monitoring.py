@@ -185,11 +185,17 @@ async def tick(db, settings):
         )).fetchone()
         if not locked["ok"]:
             return
+        maintenance = await (
+            await connection.execute("SELECT active FROM platform_maintenance WHERE singleton")
+        ).fetchone()
+        if maintenance["active"]:
+            return
         latest = await (await connection.execute("SELECT max(sampled_at) AS at FROM monitor_samples")).fetchone()
         now = datetime.now(UTC)
         if latest["at"] and (now-latest["at"]).total_seconds() < 30:
             return
         sample = await collect(db, settings.data_dir)
+        sample["configured_services"] = {"api": True, "ask": settings.ask_worker_enabled, "work": settings.work_enabled}
         await connection.execute("INSERT INTO monitor_samples VALUES(%s,%s)", (now, Jsonb(sample)))
         rules = await (await connection.execute(
             "SELECT * FROM monitor_rules r WHERE enabled OR EXISTS(SELECT 1 FROM monitor_alerts a "
@@ -205,3 +211,10 @@ async def safe_tick(db, settings):
     except Exception as error:
         # A broken sampler must not stop backup coordination; age remains visible to independent scrapers.
         logger.error("Monitoring sampling failed (%s)", type(error).__name__)
+
+
+async def serve(db, settings):
+    """Maintain samples independently of task and backup execution workers."""
+    while True:
+        await safe_tick(db, settings)
+        await asyncio.sleep(30)

@@ -5,6 +5,8 @@ import { api } from "@/lib/api/platform";
 import { ResourceDialog } from "./resource-dialog";
 import "./monitoring-dashboard.css";
 import { MonitoringDetails } from "./monitoring-details";
+import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
+import { RefreshCw, Activity, MemoryStick, HardDrive } from "lucide-react";
 
 type Rule = { id: string; name: string; scope: "personal" | "system"; metric: string; target: string;
   threshold: number | string; duration_seconds: number; cooldown_seconds: number; enabled: boolean;
@@ -17,7 +19,8 @@ type Snapshot = { services: { kind: string; online: number; last_heartbeat: stri
     disk_free: number | null; disk_total: number | null };
   usage: { calls: number; input_tokens: number | string | null; output_tokens: number | string | null; unknown_tokens: number }[];
   costs: { currency: string | null; estimated_cost: string | null; unknown_calls: number }[];
-  environments: { kind: string; state: string; count: number }[]; unknown_cost_calls?: number };
+  environments: { kind: string; state: string; count: number }[]; unknown_cost_calls?: number;
+  configured_services?: Record<string, boolean> };
 type Sample = { sampled_at: string | null; stale: boolean; age_seconds: number | null; snapshot: Snapshot | null;
   window?: { from: string; to: string; usage: { calls: number; input_tokens: number | string | null; output_tokens: number | string | null; unknown_tokens: number };
     costs: Snapshot["costs"]; unknown_cost_calls: number };
@@ -120,6 +123,8 @@ export function MonitoringAlerts({ personal = false, canManage = true }: { perso
 }
 
 export function MonitoringDashboard({ canManage }: { canManage: boolean }) {
+  const [tab, setTab] = useState("overview");
+  const [metric, setMetric] = useState<"cpu" | "memory" | "disk">("cpu");
   const [hours, setHours] = useState(1), [sample, setSample] = useState<Sample | null>(null);
   const [history, setHistory] = useState<{ sampled_at: string; snapshot: Snapshot }[]>([]);
   const [error, setError] = useState(""), [loading, setLoading] = useState(true), [refresh, setRefresh] = useState(0);
@@ -140,19 +145,28 @@ export function MonitoringDashboard({ canManage }: { canManage: boolean }) {
   }, [hours, refresh]);
   const data = sample?.snapshot, pending = data?.queues.filter(row => row.status === "PENDING").reduce((sum, row) => sum + row.count, 0);
   const completed = sample ? sample.runs.succeeded + sample.runs.failed : 0;
-  const points = history.map((row, index) => {
-    const value = row.snapshot.host.cpu_percent;
-    if (value == null) return "";
-    const command = index > 0 && history[index - 1].snapshot.host.cpu_percent != null ? "L" : "M";
-    return `${command}${history.length > 1 ? index * 100 / (history.length - 1) : 50},${100 - Math.min(100, value)}`;
-  });
+  const trend = history.map(({ sampled_at, snapshot }) => ({
+    time: new Date(sampled_at).getTime(),
+    cpu: snapshot.host.cpu_percent,
+    memory: snapshot.host.memory_total && snapshot.host.memory_available != null
+      ? (1 - snapshot.host.memory_available / snapshot.host.memory_total) * 100 : null,
+    disk: snapshot.host.disk_free == null ? null : snapshot.host.disk_free / 1024 ** 3,
+  }));
+  const metricLabels = { cpu: "CPU 使用率", memory: "内存使用率", disk: "可用磁盘" };
+  const unit = metric === "disk" ? "GiB" : "%";
   return <section className="monitor-dashboard" aria-label="系统监测大盘">
-    <header className="monitor-heading"><div><span>系统 / 可观测性</span><h1>监测大盘</h1><p>全局匿名汇总 · 不读取对话或文件正文</p></div>
+    <header className="monitor-heading"><div><span>系统 / 可观测性</span><h1>监测大盘</h1><p>服务状态、资源趋势与运行用量</p></div>
       <div><label>统计时间范围<select value={hours} onChange={e => { setLoading(true); setSample(null); setHistory([]); setHours(Number(e.target.value)); }}><option value={1}>过去1小时</option><option value={24}>过去24小时</option><option value={168}>过去7天</option></select></label>
-        <button disabled={loading} onClick={() => { setLoading(true); setRefresh(value => value + 1); }}>刷新大盘</button></div></header>
+        <button disabled={loading} onClick={() => { setLoading(true); setRefresh(value => value + 1); }}><RefreshCw size={15}/>刷新大盘</button></div></header>
     {error && <p role="alert">读取失败：{error} <button onClick={() => setRefresh(value => value + 1)}>重试采集结果</button></p>}
     {loading && !sample && <p role="status">正在读取真实采集结果…</p>}
-    {sample && <p className={sample.stale ? "monitor-warning" : "monitor-note"} role="status">{sample.stale ? "采集过期或尚未采集，请检查运维后台；不能据此认定健康。" : "采集正常"} · 最近采集：{time(sample.sampled_at)} · 历史保留7天</p>}
+    {sample && <p className={sample.stale ? "monitor-warning" : "monitor-note"} role="status">{sample.stale ? "采样已过期，请检查监测服务" : "采集正常"} · 更新于 {time(sample.sampled_at)} · 每30秒刷新</p>}
+    <nav className="monitor-trend-tabs monitor-navigation" role="tablist" aria-label="监测区块">
+      {[{ id: "overview", label: "运行概览" }, { id: "details", label: "实例与诊断" }, { id: "alerts", label: "告警与规则" }].map(item =>
+        <button key={item.id} id={`monitor-tab-${item.id}`} role="tab" aria-selected={tab === item.id}
+          aria-controls={`monitor-panel-${item.id}`} onClick={() => setTab(item.id)}>{item.label}</button>)}
+    </nav>
+    <section id="monitor-panel-overview" role="tabpanel" aria-labelledby="monitor-tab-overview" hidden={tab !== "overview"}>
     <div className="monitor-cards">
       <article><span>待执行</span><strong>{pending == null ? "未采集" : pending}</strong><small>全局当前队列快照</small></article>
       <article><span>运行成功率</span><strong>{completed ? `${(sample!.runs.succeeded / completed * 100).toFixed(1)}%` : "暂无样本"}</strong><small>所选范围内成功 /（成功＋失败）</small></article>
@@ -166,21 +180,42 @@ export function MonitoringDashboard({ canManage }: { canManage: boolean }) {
         <small>{sample?.window ? `未知或未计价${sample.window.unknown_cost_calls}次，按实际调用发生时间归属；不是供应商账单` : "未计价不能当作免费"}</small></article>
     </div>
     {sample?.window && <p className="monitor-note">用量窗口：{time(sample.window.from)} — {time(sample.window.to)}（结束时间不含）；队列/主机为最新快照，累计账本另列。</p>}
-    <section className="monitor-panel" aria-label="后台实例监测"><h2>后台与执行环境</h2>{!data ? <p>尚无持久采样，请启动运维后台。</p> : <>
+    <section className="monitor-panel" aria-label="后台实例监测"><h2>后台与执行环境</h2>{!data ? <p>尚无采样，请检查监测服务。</p> : <>
       <div className="monitor-service-grid">{["api", "ask", "work", "ops"].map(kind => { const service = data.services.find(row => row.kind === kind);
         const healthy = !sample?.stale && (service?.online ?? 0) > 0;
-        return <article key={kind}><strong>{labels[kind]}</strong><span data-state={healthy ? "RECOVERED" : "FIRING"}>{healthy ? `${service!.online}个在线` : sample?.stale ? "采集过期" : "未发现有效心跳"}</span><small>{time(service?.last_heartbeat ?? null)}</small></article>;
+        const disabled = data.configured_services?.[kind] === false;
+        return <article key={kind}><strong>{labels[kind]}</strong><span data-state={disabled ? "DISABLED" : healthy ? "RECOVERED" : "FIRING"}>{disabled ? "未启用" : healthy ? `${service!.online}个在线` : sample?.stale ? "采集过期" : "未启动"}</span><small>{time(service?.last_heartbeat ?? null)}</small></article>;
       })}</div><p>环境预留：{data.environments.length ? data.environments.map(row => `${labels[row.kind] || row.kind} ${row.state} ×${row.count}`).join("；") : "当前没有预留环境"}</p>
       {data.queues.filter(row => row.status === "PENDING").map(row => <p key={row.mode}>{labels[row.mode] || row.mode}最老等待：{Number(row.oldest_seconds || 0).toFixed(0)}秒</p>)}</>}
     </section>
-    <section className="monitor-panel" aria-label="资源历史趋势"><h2>CPU历史趋势</h2><p>持久采样每30秒，历史按时间范围降采样；无数据不补造。</p>
-      {history.some(row => row.snapshot.host.cpu_percent != null) ? <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="CPU使用率历史"><path d={points.join(" ")} fill="none" stroke="currentColor" strokeWidth="1" /></svg> : <p>暂无可展示的CPU历史样本</p>}
+    <section className="monitor-panel monitor-trend" aria-label="资源历史趋势">
+      <header><div><h2>资源趋势</h2><p>{metricLabels[metric]} · {unit}</p></div>
+        <div className="monitor-trend-tabs" role="tablist" aria-label="资源趋势指标">
+          {([{ id: "cpu", label: "CPU", icon: Activity }, { id: "memory", label: "内存", icon: MemoryStick }, { id: "disk", label: "磁盘", icon: HardDrive }] as const).map(item =>
+            <button key={item.id} role="tab" aria-selected={metric === item.id} onClick={() => setMetric(item.id)}><item.icon size={14}/>{item.label}</button>)}
+        </div>
+      </header>
+      {trend.some(row => row[metric] != null) ? <div className="monitor-trend-chart" role="img" aria-label={`${metricLabels[metric]}历史`}>
+        <ResponsiveContainer width="100%" height={260}>
+          <LineChart data={trend} margin={{ top: 12, right: 24, bottom: 12, left: 8 }}>
+            <CartesianGrid stroke="#eeeae6" strokeDasharray="3 4" vertical={false}/>
+            <XAxis dataKey="time" type="number" domain={["dataMin", "dataMax"]} scale="time"
+              tickFormatter={value => new Date(value).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} tick={{ fontSize: 11 }} minTickGap={50}/>
+            <YAxis domain={metric === "disk" ? ["auto", "auto"] : [0, 100]} unit={unit} tick={{ fontSize: 11 }} width={64}/>
+            <Tooltip labelFormatter={value => new Date(Number(value)).toLocaleString("zh-CN")}
+              formatter={value => [`${Number(value).toFixed(1)} ${unit}`, metricLabels[metric]]}/>
+            <Line type="linear" dataKey={metric} stroke="#b64c3b" strokeWidth={2} connectNulls={false}
+              dot={trend.length < 3 ? { r: 3 } : false} activeDot={{ r: 4 }} isAnimationActive={false}/>
+          </LineChart>
+        </ResponsiveContainer>
+      </div> : <div className="monitor-trend-empty"><Activity size={28}/><p>等待{metricLabels[metric]}采样</p><small>首次 CPU 采样将在下一周期显示</small></div>}
     </section>
     <section className="monitor-panel"><h2>费用与Token累计快照</h2><p>以下为保留账本的累计值，按币种分别显示；不自动换汇，不代表供应商账单。</p>
       {!data ? <p>未采集</p> : <><p>输入{data.usage.some(row => row.input_tokens != null) ? data.usage.reduce((sum, row) => sum + Number(row.input_tokens || 0), 0).toLocaleString("zh-CN") : "未知"} / 输出{data.usage.some(row => row.output_tokens != null) ? data.usage.reduce((sum, row) => sum + Number(row.output_tokens || 0), 0).toLocaleString("zh-CN") : "未知"} Token；未报告完整Token {data.usage.reduce((sum, row) => sum + row.unknown_tokens, 0)}次</p>
         {data.costs.map(row => <p key={row.currency || "unknown"}>{row.currency || "未定币种"}：{row.estimated_cost == null ? "未计价" : row.estimated_cost} · 未计价{row.unknown_calls}次</p>)}</>}
     </section>
-    <MonitoringDetails hours={hours} />
-    <MonitoringAlerts canManage={canManage} />
+    </section>
+    <section id="monitor-panel-details" role="tabpanel" aria-labelledby="monitor-tab-details" hidden={tab !== "details"}><MonitoringDetails hours={hours} /></section>
+    <section id="monitor-panel-alerts" role="tabpanel" aria-labelledby="monitor-tab-alerts" hidden={tab !== "alerts"}><MonitoringAlerts canManage={canManage} /></section>
   </section>;
 }

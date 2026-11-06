@@ -22,10 +22,10 @@ from app.config import DEFAULT_INTERNAL_API_URL, ModelConfig, validate_internal_
 from app.durable_sandboxes import DurableSandboxes
 from app.graphs import build_work
 from app.models import ModelRegistry
+from app.native_search import model_search_tools
 from app.operation_journal import OperationJournal, receipts
 from app.storage import Database
 from app.usage import UsageRecorder
-from app.web_search import search_tool
 from app.work_artifacts import WorkArtifacts
 from app.work_backend import WorkBackend
 from app.work_budget import WorkBudget
@@ -474,12 +474,8 @@ class WorkEngine:
             if account["is_admin"]:
                 tools.append(browser_skill_tool(self.database, self.browser_skills, backend, run, selection))
         if selection.get("web_enabled"):
-            if selection.get("web_mode") == "openai_native":
-                tools.append({"type": "web_search"})
-            else:
-                from uuid import UUID
-
-                tools.append(search_tool(self.database, self.models.vault, run["owner_id"], UUID(selection["id"])))
+            config = await self.models.get(run["model_id"])
+            tools.extend(model_search_tools(self.database, config, run["owner_id"], agent=selection["id"]))
         if selection.get("workflow_version_ids"):
             from app.config import Settings
 

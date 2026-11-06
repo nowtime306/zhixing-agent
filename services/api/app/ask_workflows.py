@@ -49,7 +49,6 @@ async def check_scope(service, owner, selection, pins):
                 and not (
                     current["web_enabled"]
                     and selection.get("web_enabled")
-                    and agent[0]["web_mode"] == current["web_mode"] == selection.get("web_mode")
                 )
             )
             or (agent[0]["memory_enabled"] and not (current["memory_enabled"] and selection.get("memory_enabled")))

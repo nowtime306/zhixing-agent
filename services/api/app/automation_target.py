@@ -10,7 +10,6 @@ from app.errors import fail
 from app.harness import ASK_POLICY
 from app.model_catalog import supports_chat
 from app.permissions import require_account
-from app.web_search import ensure_available
 from app.work_network import domain, policy
 
 
@@ -32,8 +31,6 @@ async def target(state, owner: UUID, body) -> dict:
         fail(409, "AGENT_MODEL_UNSUPPORTED", "发布版本的模型不支持聊天，请调整模型配置")
     if snapshot.get("workflow_version_ids"):
         fail(422, "AUTOMATION_WORKFLOW_UNSUPPORTED", "自动/批量任务暂不能绑定工作流工具，请使用独立工作流执行入口")
-    if snapshot.get("web_enabled") and snapshot.get("web_mode") != "openai_native":
-        await ensure_available(state.db)
     if body.mode == "work":
         if not state.settings.work_enabled:
             fail(503, "WORK_DISABLED", "任务执行尚未开放")

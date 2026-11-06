@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
+import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
@@ -57,7 +58,8 @@ def test_knowledge_upload_search_binding_delete_and_isolation(client) -> None:
     assert connection.get(f"/api/v1/capabilities/knowledge/{identifier}/documents").status_code == 404
 
 
-def test_native_skill_middleware_is_loaded_and_reads_selected_resource(client) -> None:
+@pytest.mark.parametrize("agent_fallback", [False, True])
+def test_native_skill_middleware_is_loaded_and_reads_selected_resource(client, agent_fallback) -> None:
     connection, app = client
     source = b"---\nname: source-skill\ndescription: Explain a report\n---\n\n# Use this procedure\n"
     uploaded = connection.post("/api/v1/capabilities/skills", files={"file": ("SKILL.md", source)}, headers=ORIGIN)
@@ -83,7 +85,12 @@ def test_native_skill_middleware_is_loaded_and_reads_selected_resource(client) -
         connection.put("/api/v1/capabilities/bindings", json={"skill_ids": [identifier]}, headers=ORIGIN).status_code
         == 200
     )
-    conversation = connection.post("/api/v1/conversations", json={"title": "技能测试"}, headers=ORIGIN).json()["id"]
+    body = {"title": "技能测试"}
+    if agent_fallback:
+        agent = connection.post("/api/v1/agents", headers=ORIGIN, json={"name": "技能联网", "model_id": "test",
+            "web_enabled": True, "skill_ids": [identifier]}).json()["id"]
+        body["agent_id"] = agent
+    conversation = connection.post("/api/v1/conversations", json=body, headers=ORIGIN).json()["id"]
     run = connection.post(
         f"/api/v1/conversations/{conversation}/runs",
         json={"message": "使用技能说明", "model_id": "test"},
@@ -100,7 +107,8 @@ def test_native_skill_middleware_is_loaded_and_reads_selected_resource(client) -
     assert any(item["role"] == "tool" and "Use this procedure" in str(item["content"]) for item in messages)
 
 
-def test_mcp_discovery_enable_and_real_tool_adapter(client) -> None:
+@pytest.mark.parametrize("agent_fallback", [False, True])
+def test_mcp_discovery_enable_and_real_tool_adapter(client, agent_fallback) -> None:
     connection, app = client
     account = connection.get("/api/v1/auth/me").json()
     connection.portal.call(app.state.db.execute, "UPDATE users SET is_admin=true WHERE id=%s", (account["id"],))
@@ -161,8 +169,17 @@ def test_mcp_discovery_enable_and_real_tool_adapter(client) -> None:
         connection.put("/api/v1/capabilities/bindings", json={"mcp_ids": [identifier]}, headers=ORIGIN).status_code
         == 200
     )
-    conversation = connection.post("/api/v1/conversations", json={"title": "工具绑定"}, headers=ORIGIN).json()["id"]
-    tools, _ = connection.portal.call(app.state.capabilities.for_conversation, conversation)
+    body = {"title": "工具绑定"}
+    if agent_fallback:
+        agent = connection.post("/api/v1/agents", headers=ORIGIN, json={"name": "MCP 联网", "model_id": "test",
+            "web_enabled": True, "mcp_ids": [identifier]}).json()["id"]
+        body["agent_id"] = agent
+    conversation = connection.post("/api/v1/conversations", json=body, headers=ORIGIN).json()["id"]
+    selection = (
+        next(item for item in connection.get("/api/v1/agents").json()["items"] if item["id"] == agent)
+        if agent_fallback else None
+    )
+    tools, _ = connection.portal.call(app.state.capabilities.for_conversation, conversation, selection)
     response = connection.portal.call(tools[0].ainvoke, {"query": "产品"})
     assert "产品" in response
     listing = connection.get("/api/v1/capabilities/mcp").text

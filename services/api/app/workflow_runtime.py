@@ -17,10 +17,10 @@ from app.errors import fail
 from app.graphs import build_ask
 from app.model_catalog import supports_chat
 from app.models import ModelRegistry
+from app.native_search import model_search_tools
 from app.safe_http import destination, fetch_public_text
 from app.storage import Database
 from app.usage import UsageRecorder
-from app.web_search import ensure_available, search_tool
 from app.workflow_compiler import compile_workflow, condition
 from app.workflow_definition import Definition, Node, render_template, validate
 from app.workflow_pure_timeout import run_pure_transform
@@ -406,12 +406,6 @@ class WorkflowRuntime:
         if node.kind == "agent":
             agent = await self.agent(parameters["agent_id"], owner)
             tools, middleware = await self.capabilities.for_owner(owner, agent, usage_context=usage_context)
-            if agent["web_enabled"]:
-                if agent["web_mode"] == "openai_native":
-                    tools.append({"type": "web_search"})
-                else:
-                    await ensure_available(self.database)
-                    tools.append(search_tool(self.database, self.models.vault, owner, UUID(agent["id"])))
             config = await self.models.get(agent["model_id"])
             config = await self.routed(
                 config,
@@ -422,10 +416,11 @@ class WorkflowRuntime:
                 expected_pins,
                 usage_context,
                 tools=True,
-                native=bool(agent.get("web_enabled") and agent["web_mode"] == "openai_native"),
             )
             from app.model_capabilities import require_tools
 
+            if agent["web_enabled"]:
+                tools.extend(model_search_tools(self.database, config, owner, agent=UUID(agent["id"])))
             if tools or agent.get("skill_ids"):
                 require_tools(config)
             model = self.model_factory(config)

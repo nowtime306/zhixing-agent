@@ -118,7 +118,9 @@ async def diagnostic(request: Request, identifier: UUID, mode: str) -> dict:
     calls = await calls_for(database, user["id"], identifiers)
     snapshot = run.get("agent_snapshot") or {}
     native = snapshot.get("ask_native_mode")
-    search_mode = native or (snapshot.get("web_mode", "tavily") if snapshot.get("web_enabled") else None)
+    search_mode = native or snapshot.get(
+        "web_search_mode", snapshot.get("web_mode", "tavily") if snapshot.get("web_enabled") else None,
+    )
     known = "ask_native_mode" in snapshot or "web_enabled" in snapshot
     event_table = "run_events" if mode == "ask" else "work_run_events"
     observed = await database.fetch(

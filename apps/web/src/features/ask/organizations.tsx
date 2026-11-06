@@ -3,6 +3,8 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api/platform";
 import { ResourceDialog } from "./resource-dialog";
+import { Users, Workflow, History, Building2, ArrowLeft } from "lucide-react";
+import "./management-pages.css";
 
 type Organization = { id: string; name: string; role: string };
 type Member = { user_id: string; username: string; role: string };
@@ -35,6 +37,7 @@ const states: Record<string, string> = {
 
 export function Organizations({ canCreate = true }: { canCreate?: boolean }) {
   const [editor, setEditor] = useState<"create" | "member" | "share" | "run" | null>(null);
+  const [tab, setTab] = useState("members");
   const [query, setQuery] = useState("");
   const [memberQuery, setMemberQuery] = useState("");
   const [sharedQuery, setSharedQuery] = useState("");
@@ -122,18 +125,19 @@ export function Organizations({ canCreate = true }: { canCreate?: boolean }) {
       });
       setName("");
       setSelected(result.id);
+      setTab("members");
       await reload(result.id);
       setEditor(null);
     });
   }
   return (
     <section
-      className="run-history"
+      className="run-history organization-page"
       aria-label="组织管理"
     >
-      <header className="resource-list-heading"><h1>组织管理</h1><button className="settings-primary" disabled={!canCreate} onClick={() => { setName(""); setError(""); setEditor("create"); }}>新建组织</button></header>
+      <header className="resource-list-heading"><div><span className="operations-eyebrow">工作空间 / 团队</span><h1>组织管理</h1></div><button className="settings-primary" disabled={!canCreate} onClick={() => { setName(""); setError(""); setEditor("create"); }}>新建组织</button></header>
       <p>
-        私有会话、知识和记忆仍归原账号管理。组织通过显式共享已发布流程协作；调用可能使用流程所有者绑定的知识、记忆和工具。
+        按角色管理成员，按发布版本共享工作流。
       </p>
       {error && !editor && (
         <p
@@ -161,8 +165,16 @@ export function Organizations({ canCreate = true }: { canCreate?: boolean }) {
       </form></ResourceDialog>}
       {!selected && <><label className="resource-list-search"><input aria-label="搜索组织" placeholder="搜索组织名称" value={query} onChange={(e) => setQuery(e.target.value)}/><span>{items.length}个组织</span></label>
       {!items.length && <p>还没有组织，点击右上角“新建组织”开始协作。</p>}
-      {items.filter((item) => item.name.toLowerCase().includes(query.toLowerCase())).map((item) => <article className="run-history-card" key={item.id}><div><strong>{item.name}</strong><p>{roleNames[item.role]}</p></div><button onClick={() => { setSelected(item.id); setError(""); void action(() => reload(item.id)); }}>管理组织</button></article>)}</>}
-      {selected && <label className="resource-list-search">
+      <div className="organization-grid">{items.filter((item) => item.name.toLowerCase().includes(query.toLowerCase())).map((item) => <article className="run-history-card" key={item.id}><div><Building2 size={22}/><strong>{item.name}</strong><p className="organization-role">{roleNames[item.role]}</p></div><button onClick={() => { setSelected(item.id); setTab("members"); setError(""); void action(() => reload(item.id)); }}>管理组织</button></article>)}</div></>}
+      {current && (
+        <>
+          <header className="organization-context"><div>
+          <button className="organization-back" onClick={() => { setSelected(""); setEditor(null); setError(""); setMemberQuery(""); setSharedQuery(""); setMembers([]); setShared([]); setRuns([]); }}><ArrowLeft size={16}/>返回组织列表</button>
+          <h2>
+            {current.name} · {roleNames[current.role]}
+          </h2>
+          </div><div className="organization-context-controls">
+              <label className="organization-picker">
         当前组织
         <select
           aria-label="当前组织"
@@ -171,6 +183,7 @@ export function Organizations({ canCreate = true }: { canCreate?: boolean }) {
             const id = e.target.value;
             setEditor(null); setError("");
             setSelected(id);
+            setTab("members");
             setMembers([]);
             setShared([]);
             setRuns([]);
@@ -189,13 +202,7 @@ export function Organizations({ canCreate = true }: { canCreate?: boolean }) {
             </option>
           ))}
         </select>
-      </label>}
-      {current && (
-        <>
-          <button onClick={() => { setSelected(""); setEditor(null); setError(""); setMemberQuery(""); setSharedQuery(""); setMembers([]); setShared([]); setRuns([]); }}>返回组织列表</button>
-          <h2>
-            {current.name} · {roleNames[current.role]}
-          </h2>
+              </label>
           {current.role === "owner" && (
             <button
               disabled={busy}
@@ -217,6 +224,17 @@ export function Organizations({ canCreate = true }: { canCreate?: boolean }) {
               删除空组织
             </button>
           )}
+          </div></header>
+          <nav className="management-tabs" role="tablist" aria-label="组织内容">
+            {[{ id: "members", label: "组织成员", count: members.length, icon: Users },
+              { id: "workflows", label: "共享流程", count: shared.length, icon: Workflow },
+              { id: "runs", label: "运行记录", count: runs.length, icon: History }].map(item =>
+              <button key={item.id} type="button" role="tab" id={`organization-tab-${item.id}`}
+                aria-selected={tab === item.id} aria-controls={`organization-panel-${item.id}`} onClick={() => setTab(item.id)}>
+                <item.icon size={16}/>{item.label}<span>{item.count}</span>
+              </button>)}
+          </nav>
+          <section className="organization-panel" role="tabpanel" id="organization-panel-members" aria-labelledby="organization-tab-members" hidden={tab !== "members"}>
           <header className="resource-list-heading"><h3>组织成员 · {members.length}</h3>{manage && <button className="settings-primary" onClick={() => { setUsername(""); setRole("viewer"); setError(""); setEditor("member"); }}>添加成员</button>}</header>
           {manage && editor === "member" && (
             <ResourceDialog title="添加或更新组织成员" busy={busy} close={() => setEditor(null)}>{error && <p role="alert">{error}</p>}<form
@@ -296,6 +314,8 @@ export function Organizations({ canCreate = true }: { canCreate?: boolean }) {
                 )}
             </article>
           ))}
+          </section>
+          <section className="organization-panel" role="tabpanel" id="organization-panel-workflows" aria-labelledby="organization-tab-workflows" hidden={tab !== "workflows"}>
           <header className="resource-list-heading"><h3>共享发布版本 · {shared.length}</h3>{current.role !== "viewer" && <button className="settings-primary" onClick={() => { setVersion(""); setError(""); setEditor("share"); }}>共享版本</button>}</header>
           {current.role !== "viewer" && editor === "share" && (
             <ResourceDialog title="共享发布版本" busy={busy} close={() => setEditor(null)}>{error && <p role="alert">{error}</p>}<form
@@ -330,11 +350,12 @@ export function Organizations({ canCreate = true }: { canCreate?: boolean }) {
                   ))}
                 </select>
               </label>
+              <p>共享版本调用会使用流程所有者授权的知识、记忆和工具。</p>
               <button disabled={busy || !versions.length}>共享到组织</button>
             </form></ResourceDialog>
           )}
           <label className="resource-list-search"><input aria-label="搜索共享版本" placeholder="搜索共享工作流" value={sharedQuery} onChange={(e) => setSharedQuery(e.target.value)}/></label>
-          {!shared.length && <p>还没有共享的发布版本。</p>}
+          {!shared.length && <div className="management-empty"><Workflow size={28}/><p>还没有共享的发布版本</p><small>通过右上角“共享版本”添加已发布工作流</small></div>}
           {shared.filter((item) => item.name.toLowerCase().includes(sharedQuery.toLowerCase())).map((item) => (
             <article
               className="run-history-card"
@@ -422,8 +443,11 @@ export function Organizations({ canCreate = true }: { canCreate?: boolean }) {
               <button disabled={busy}>提交组织流程</button>
             </form></ResourceDialog>
           )}
+          </section>
+          <section className="organization-panel" role="tabpanel" id="organization-panel-runs" aria-labelledby="organization-tab-runs" hidden={tab !== "runs"}>
           <h3>运行记录</h3>
           <p>普通成员查看自己的调用；所有者和管理员可查看组织内调用。</p>
+          {!runs.length && <div className="management-empty"><History size={28}/><p>暂无运行记录</p></div>}
           {runs.map((run) => (
             <article
               className="run-history-card"
@@ -436,6 +460,7 @@ export function Organizations({ canCreate = true }: { canCreate?: boolean }) {
               {run.output && <pre className="work-output">{run.output}</pre>}
             </article>
           ))}
+          </section>
         </>
       )}
     </section>

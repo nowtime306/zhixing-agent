@@ -37,12 +37,6 @@ async def check_model(request: Request, body: AgentInput) -> None:
     config = await request.app.state.models.get(body.model_id)
     if not supports_chat(config.kind, config.protocol):
         fail(422, "MODEL_KIND_INVALID", "请选择可用的聊天模型")
-    if (
-        body.web_enabled
-        and body.web_mode == "openai_native"
-        and (config.provider != "openai" or config.protocol != "openai")
-    ):
-        fail(422, "WEB_MODE_UNSUPPORTED", "OpenAI 原生联网需要选择 OpenAI 服务商的聊天模型")
 
 
 @router.get("")
@@ -61,7 +55,7 @@ async def listing(request: Request) -> dict:
 @router.post("", status_code=201)
 async def create(body: AgentInput, request: Request) -> dict:
     user = await identity(request)
-    body = body.model_copy(update={"web_mode": body.web_mode or "tavily"})
+    body = body.model_copy(update={"web_mode": body.web_mode or "openai_native"})
     await check_model(request, body)
     selection = {
         key: body.model_dump(mode="json")[key] or []

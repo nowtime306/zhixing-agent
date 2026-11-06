@@ -21,8 +21,8 @@ def subset(parent: dict, child: dict) -> None:
             fail(422, "TEAM_RESOURCE_SCOPE", "团队成员资源必须包含在主智能体的明确授权中")
     if child.get("memory_enabled") and not parent.get("memory_enabled"):
         fail(422, "TEAM_RESOURCE_SCOPE", "请先为主智能体授权长期记忆")
-    if child.get("web_enabled") and (not parent.get("web_enabled") or child.get("web_mode") != parent.get("web_mode")):
-        fail(422, "TEAM_RESOURCE_SCOPE", "成员联网方式必须与主智能体的授权一致")
+    if child.get("web_enabled") and not parent.get("web_enabled"):
+        fail(422, "TEAM_RESOURCE_SCOPE", "请先为主智能体授权联网")
     if child.get("workflow_version_ids"):
         fail(422, "TEAM_WORKFLOW_UNSUPPORTED", "首版只读团队成员暂不支持工作流工具，请选择不绑定工作流的版本")
 

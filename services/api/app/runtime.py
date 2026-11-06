@@ -18,12 +18,11 @@ from app.conversation_references import ReferenceContext
 from app.errors import APIError
 from app.graphs import build_ask, resolve_model
 from app.harness import ASK_POLICY, RunGuard
-from app.native_search import provider_search
+from app.native_search import model_search_tools, provider_search
 from app.permissions import require_account
 from app.storage import Database
 from app.token_estimates import output_reserve
 from app.usage import UsageRecorder
-from app.web_search import search_tool
 
 logger = logging.getLogger(__name__)
 
@@ -176,12 +175,10 @@ class Runtime:
             tools.append({"type": "web_search"})
         elif snapshot.get("ask_native_mode") == "deepseek_search":
             tools.append(provider_search(self.database, model, owner["owner_id"], conversation_id))
-        if snapshot.get("web_enabled") and snapshot.get("web_mode", "tavily") == "tavily":
-            tools.append(
-                search_tool(self.database, self.capabilities.mcp.vault, owner["owner_id"], UUID(snapshot["id"]))
-            )
-        elif snapshot.get("web_enabled") and snapshot.get("web_mode") == "openai_native":
-            tools.append({"type": "web_search"})
+        if snapshot.get("web_enabled"):
+            tools.extend(model_search_tools(
+                self.database, model, owner["owner_id"], conversation=conversation_id, agent=UUID(snapshot["id"]),
+            ))
 
         async def guard() -> None:
             await self.check_cancelled(run_id)

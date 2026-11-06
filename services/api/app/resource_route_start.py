@@ -38,7 +38,6 @@ async def at_start(models, owner, run, mode, selection, *, images=False, tools=F
             models, owner, run, row["primary_model"], enabled=True, scope=row["scope"], images=images,
             allow_vision=images,
             tools=tools,
-            openai_native=bool(selection.get("web_enabled") and selection.get("web_mode") == "openai_native"),
             connection=connection,
         )
         selection["route_selection_id"] = str(selected.route_selection_id)

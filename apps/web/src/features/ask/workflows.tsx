@@ -359,11 +359,11 @@ export function Workflows({ models, canManage = true, canExecute = true, canRunW
       <div><button type="button" className="workflow-secondary" onClick={() => setAccess(true)}>API 发布管理</button>
         <button className="settings-primary" disabled={!canManage} onClick={() => { setError(""); setCreating(true); setModel(models[0]?.id || ""); }}><Plus size={15}/>新建工作流</button></div>
     </header>
+    <label className="resource-list-search"><input aria-label="搜索工作流" placeholder="搜索工作流名称" value={query} onChange={(e) => setQuery(e.target.value)}/><span>已加载 {items.length} 个工作流</span></label>
     {(error || listError) && <p role="alert" className="platform-error">{error || listError}{listError && <button onClick={() => void reload().catch(() => {})}>重试加载工作流</button>}</p>}
     {loading && <p role="status">正在加载工作流…</p>}
     {!loading && !listError && !items.length && !query.trim() && <div className="workflow-library-empty"><WorkflowIcon size={36}/><h2>创建你的第一个工作流</h2><p>添加节点、连接逻辑、测试结果，都在同一个画布里完成。</p><button className="settings-primary" disabled={!canManage} onClick={() => setCreating(true)}>创建工作流</button></div>}
     {!loading && !listError && !items.length && query.trim() && <p>没有匹配的工作流。</p>}
-    <label className="resource-list-search"><input aria-label="搜索工作流" placeholder="搜索工作流名称" value={query} onChange={(e) => setQuery(e.target.value)}/><span>已加载 {items.length} 个工作流</span></label>
     {!loading && items.length > 0 && !items.some((item) => `${item.name} ${item.instructions || ""}`.toLowerCase().includes(query.toLowerCase())) && <p>没有匹配的工作流。</p>}
     <div className="workflow-library-grid">{items.filter((item) => `${item.name} ${item.instructions || ""}`.toLowerCase().includes(query.toLowerCase())).map((item) => <article className="run-history-card workflow-library-card" key={item.id}>
       <div className="workflow-library-card-title"><WorkflowIcon size={20}/><strong>{item.name}</strong></div>

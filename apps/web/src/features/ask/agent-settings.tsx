@@ -43,13 +43,11 @@ export function AgentSettings({
   agents,
   models,
   reload,
-  isAdmin,
   canManage = true,
 }: {
   agents: Agent[];
   models: Model[];
   reload: () => Promise<void>;
-  isAdmin: boolean;
   canManage?: boolean;
 }) {
   const [showEditor, setShowEditor] = useState(false);
@@ -63,7 +61,6 @@ export function AgentSettings({
   const [webEnabled, setWebEnabled] = useState(false);
   const [modelRouting, setModelRouting] = useState(false);
   const [routes, setRoutes] = useState<ModelRoute[]>([]);
-  const [webMode, setWebMode] = useState<"tavily" | "openai_native">("tavily");
   const [bindings, setBindings] = useState<Bindings>(emptyBindings);
   const [resourcesReady, setResourcesReady] = useState(false);
   const [resources, setResources] = useState<
@@ -138,7 +135,6 @@ export function AgentSettings({
           enabled,
           memory_enabled: memoryEnabled,
           web_enabled: webEnabled,
-          web_mode: webMode,
           ...bindings,
           revision: editing?.revision,
           team,
@@ -153,7 +149,6 @@ export function AgentSettings({
       setWebEnabled(false);
       setModelRouting(false);
       setMemoryEnabled(false);
-      setWebMode("tavily");
       setBindings(emptyBindings());
       setTeam([]);
     } catch (reason) {
@@ -167,11 +162,10 @@ export function AgentSettings({
       <p>工作空间 / 智能体管理</p>
       <header className="resource-list-heading"><div><h1>智能体管理</h1><p>配置模型、指令和资源，发布后用于对话与自动任务。</p></div><button className="settings-primary" disabled={!canManage} onClick={() => {
         setEditing(null); setName(""); setInstructions(""); setModel(models[0]?.id || ""); setEnabled(true);
-        setWebEnabled(false); setMemoryEnabled(false); setModelRouting(false); setWebMode("tavily");
+        setWebEnabled(false); setMemoryEnabled(false); setModelRouting(false);
         setBindings(emptyBindings()); setTeam([]); setError(""); setShowEditor(true);
       }}>新建智能体</button></header>
       <label className="resource-list-search"><input aria-label="搜索智能体" placeholder="搜索智能体名称" value={query} onChange={(event) => setQuery(event.target.value)}/><span>{agents.length}个智能体</span></label>
-      {isAdmin && <details><summary>联网搜索服务设置</summary><SearchSettings /></details>}
       {error && !showEditor && (
         <div
           className="platform-error"
@@ -307,26 +301,7 @@ export function AgentSettings({
           disabled={!modelRouting && !routeReady}
           onChange={e => setModelRouting(e.target.checked)}/>使用模型路由
           <small>{routeReady ? "已配置并确认当前候选接收方，发布时固定路由修订。" : "此模型暂无已确认的可用路由。可取消勾选以直接使用当前模型，或先到设置 → 模型路由配置并确认。"}</small></label>
-        {webEnabled && (
-          <label>
-            联网方式
-            <select
-              aria-label="联网方式"
-              value={webMode}
-              onChange={(e) =>
-                setWebMode(e.target.value as "tavily" | "openai_native")
-              }
-            >
-              <option value="tavily">Tavily 平台搜索</option>
-              <option value="openai_native">OpenAI 原生联网</option>
-            </select>
-            <small>
-              {webMode === "tavily"
-                ? "需要管理员配置 Tavily，并使用支持工具调用的模型。"
-                : "需要 OpenAI 服务商的模型支持 Responses API 和联网工具；服务端搜索开始后无法立即撤销。"}
-            </small>
-          </label>
-        )}
+        {webEnabled && <p className="agent-search-policy">优先使用所选聊天模型的联网能力，也可绑定提供联网工具的 MCP 或 Skills。</p>}
         <AgentTeamEditor value={team} onChange={setTeam} agentId={editing?.id} />
         <label className="agent-checkbox">
           <input
@@ -354,8 +329,7 @@ export function AgentSettings({
               setWebEnabled(false);
               setModelRouting(false);
               setMemoryEnabled(false);
-              setWebMode("tavily");
-              setBindings(emptyBindings());
+                      setBindings(emptyBindings());
               setTeam([]);
             }}
           >
@@ -397,7 +371,6 @@ export function AgentSettings({
               setWebEnabled(agent.web_enabled);
               setModelRouting(agent.model_routing ?? false);
               setMemoryEnabled(agent.memory_enabled);
-              setWebMode(agent.web_mode || "tavily");
               setBindings({
                 knowledge_ids: agent.knowledge_ids,
                 skill_ids: agent.skill_ids,
@@ -434,99 +407,5 @@ export function AgentSettings({
         </article>
       ))}
     </section>
-  );
-}
-
-function SearchSettings() {
-  const [settings, setSettings] = useState({
-    enabled: false,
-    key_configured: false,
-  });
-  const [key, setKey] = useState("");
-  const [enabled, setEnabled] = useState(false);
-  const [clear, setClear] = useState(false);
-  const [message, setMessage] = useState("");
-  useEffect(() => {
-    api<{ enabled: boolean; key_configured: boolean }>("/search-settings")
-      .then((data) => {
-        setSettings(data);
-        setEnabled(data.enabled);
-      })
-      .catch((error) => setMessage(error.message));
-  }, []);
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    setMessage("");
-    try {
-      await api("/search-settings", {
-        method: "PUT",
-        body: JSON.stringify({
-          api_key: key || null,
-          enabled,
-          clear_api_key: clear,
-        }),
-      });
-      const data = await api<{ enabled: boolean; key_configured: boolean }>(
-        "/search-settings",
-      );
-      setSettings(data);
-      setEnabled(data.enabled);
-      setKey("");
-      setClear(false);
-      setMessage("联网搜索配置已保存");
-    } catch (error) {
-      setMessage((error as Error).message);
-    }
-  }
-  return (
-    <form
-      className="agent-form"
-      onSubmit={save}
-    >
-      <h2>联网搜索服务</h2>
-      <p>
-        管理员可配置 Tavily 搜索，密钥加密保存；使用联网的智能体会将搜索词发送给
-        Tavily。
-      </p>
-      <label>
-        Tavily API 密钥
-        <input
-          type="password"
-          autoComplete="new-password"
-          maxLength={8192}
-          value={key}
-          disabled={clear}
-          onChange={(event) => setKey(event.target.value)}
-          placeholder={
-            settings.key_configured
-              ? "已保存密钥，留空保持不变"
-              : "输入 Tavily 密钥"
-          }
-        />
-      </label>
-      {settings.key_configured && (
-        <label>
-          <input
-            type="checkbox"
-            checked={clear}
-            onChange={(event) => {
-              setClear(event.target.checked);
-              setKey("");
-            }}
-          />{" "}
-          清除密钥
-        </label>
-      )}
-      <label>
-        <input
-          type="checkbox"
-          checked={enabled}
-          onChange={(event) => setEnabled(event.target.checked)}
-        />{" "}
-        启用联网搜索服务
-      </label>
-      {message && <p role="status">{message}</p>}
-      <button className="settings-primary">保存联网配置</button>
-    </form>
   );
 }

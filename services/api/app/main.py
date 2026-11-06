@@ -82,7 +82,6 @@ from app.storage import Database
 from app.team_api import router as team_router
 from app.usage_api import router as usage_router
 from app.vision_api import router as vision_router
-from app.web_search import ensure_available
 from app.web_search import router as search_router
 from app.work_input_api import router as work_input_router
 from app.work_resources import router as work_resources_router
@@ -260,9 +259,17 @@ def create_app(
                 from app.media_retrieval_video import serve as serve_media
 
                 media_worker = asyncio.create_task(serve_media(app.state)) if settings.media_worker_enabled else None
+                from app.monitoring import serve as serve_monitoring
+
+                monitoring = (
+                    asyncio.create_task(serve_monitoring(database, settings)) if settings.monitoring_enabled else None
+                )
                 try:
                     yield
                 finally:
+                    if monitoring:
+                        monitoring.cancel()
+                        await asyncio.gather(monitoring, return_exceptions=True)
                     await app.state.browser_skills.close()
                     if consumer:
                         consumer.cancel()
@@ -722,8 +729,6 @@ def register_runs(app: FastAPI) -> None:
                 fail(422, "AGENT_UNAVAILABLE", "该对话的智能体已停用")
             snapshot = jsonable_encoder(agents[0])
             await app.state.capabilities.validate(conversation["owner_id"], snapshot)
-            if snapshot["web_enabled"] and snapshot["web_mode"] == "tavily":
-                await ensure_available(app.state.db)
         if conversation.get("agent_version_id"):
             snapshot = await selected_agent_version(
                 request, conversation["owner_id"], conversation["agent_id"], conversation["agent_version_id"]
@@ -755,7 +760,6 @@ def register_runs(app: FastAPI) -> None:
                 tools=True,
                 native=bool(body.native_search if body.native_search is not None else conversation["native_search"])
                 and not conversation["agent_id"],
-                openai_native=bool(snapshot.get("web_enabled") and snapshot.get("web_mode") == "openai_native"),
             )
             snapshot["route_selection_id"] = str(model.route_selection_id)
         if not supports_chat(model.kind, model.protocol) and not (
@@ -772,15 +776,10 @@ def register_runs(app: FastAPI) -> None:
             snapshot["web_enabled"] = False
         elif body.native_search is True and not snapshot.get("web_enabled"):
             fail(403, "AGENT_SEARCH_DISABLED", "此智能体未授权联网，请先在智能体设置中启用")
+        if "web_enabled" in snapshot:
+            snapshot["web_search_mode"] = (mode or "bound_resources") if snapshot["web_enabled"] else None
         if (
-            snapshot
-            and snapshot.get("web_enabled")
-            and snapshot["web_mode"] == "openai_native"
-            and (model.provider != "openai" or model.protocol != "openai")
-        ):
-            fail(422, "WEB_MODE_UNSUPPORTED", "OpenAI 原生联网需要 OpenAI 服务商的聊天模型")
-        if (
-            snapshot.get("ask_native_mode") or snapshot.get("web_enabled")
+            snapshot.get("ask_native_mode") or (snapshot.get("web_enabled") and mode)
             or snapshot.get("memory_enabled") or snapshot.get("team_pins")
             or any(snapshot.get(key) for key in ("knowledge_ids", "skill_ids", "mcp_ids", "workflow_version_ids"))
         ):

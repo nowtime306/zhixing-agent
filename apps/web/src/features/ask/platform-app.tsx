@@ -52,14 +52,13 @@ import { WorkTasks } from "./work-tasks";
 import { RepositorySettings } from "./repository-settings";
 import { Operations } from "./operations";
 import { MonitoringDashboard } from "./monitoring-dashboard";
-import { IdentityAdmin, IdentityLogin } from "@/features/identity/identity-security";
+import { IdentityLogin } from "@/features/identity/identity-security";
 import { Organizations } from "./organizations";
 import type { Message } from "./chat-message";
 import { RunSnapshotContext, type RunSnapshot } from "./run-snapshot";
 import type { Usage } from "./token-usage";
 import { ChatTranscript } from "./chat-transcript";
 import { ConversationSidebar } from "./conversation-sidebar";
-import { ConversationReferences } from "./conversation-references";
 import { AccountAdmin } from "./account-admin";
 import { Automations } from "./automations";
 import { AccountProfile, type AccountIdentity } from "./account-profile";
@@ -128,7 +127,6 @@ export function PlatformApp() {
   const [archived, setArchived] = useState(false);
   const [selectedArchived, setSelectedArchived] = useState(false);
   const [conversationRevision, setConversationRevision] = useState(0);
-  const [referenceRevision, setReferenceRevision] = useState(0);
   const [projectId, setProjectId] = useState("");
   const [messageCursor, setMessageCursor] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -500,25 +498,6 @@ export function PlatformApp() {
     }
   }
 
-  async function startReferencedConversation() {
-    if (!can("chat.manage") || busy) return;
-    const version = viewVersion.current;
-    setBusy(true);
-    setError("");
-    try {
-      const item = await api<Conversation>("/conversations", {
-        method: "POST", body: JSON.stringify({ title: "引用资料的新对话", agent_id: agentId || null,
-          agent_version_id: agentVersion || null,
-          project_id: projectId && projectId !== "unassigned" ? projectId : null }),
-      });
-      if (version !== viewVersion.current) return;
-      setSelected(item.id);
-      await refreshConversations();
-    } catch (reason) {
-      if (version === viewVersion.current) setError((reason as Error).message);
-    } finally { setBusy(false); }
-  }
-
   async function loadOlderMessages() {
     if (!selected || !messageCursor || loadingHistory) return;
     const version = viewVersion.current;
@@ -657,6 +636,7 @@ export function PlatformApp() {
                   "账号管理",
                   "自动任务",
                   "代码仓库",
+                  "监测大盘",
                 ].includes(mode) && <span className="phase-tag">待开放</span>}
             </button>
           ))}</Fragment>;
@@ -731,7 +711,7 @@ export function PlatformApp() {
           <div className="model-settings-page"><ModelSettings
             isAdmin={isAdmin}
             onChanged={refreshModels}
-          /><ModelRoutes isAdmin={isAdmin} models={models}/>{isAdmin && <IdentityAdmin/>}</div>
+          /><ModelRoutes isAdmin={isAdmin} models={models}/></div>
         ) : section === "能力中心" ? (
           <CapabilityCenter isAdmin={isAdmin} permissions={permissions} onOpenConversation={id => { setSection("智能对话"); void openConversation(id); }} />
         ) : section === "运行记录" ? (
@@ -764,7 +744,6 @@ export function PlatformApp() {
             agents={agents}
             models={models}
             reload={refreshAgents}
-            isAdmin={isAdmin}
           />
         ) : section !== "智能对话" ? (
           <div className="coming-soon">
@@ -887,11 +866,6 @@ export function PlatformApp() {
             <div className="composer-area">
               {away && <button type="button" className="chat-latest" aria-label="回到最新消息" title="回到最新消息" onClick={latest}><ArrowDown size={18}/></button>}
               <TokenUsage usage={usage?.total} label="会话累计" />
-              {!selected && can("chat.manage") && <button type="button" className="new-reference-conversation"
-                disabled={busy} onClick={() => void startReferencedConversation()}>引用其他会话</button>}
-              {selected && <ConversationReferences key={selected} conversation={selected}
-                editable={can("chat.manage") && !busy && !selectedArchived}
-                onChange={setReferenceRevision} />}
               {error && (
                 <div
                   className="platform-error"
@@ -1080,7 +1054,7 @@ export function PlatformApp() {
                 </p>
               )}
               <DraftEstimate
-                key={`${selected}:${referenceRevision}`}
+                key={selected}
                 enabled={!!draft.trim() && !run && !busy && !loadingConversation && !selectedArchived}
                 request={{
                   model_id: versionModel || agents.find((item) => item.id === agentId)?.model_id || modelId,

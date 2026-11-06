@@ -83,7 +83,9 @@ def test_native_mode_validation_and_snapshot(client):
         "INSERT INTO model_capability_declarations(model_id,supports_tools) VALUES(%s,true)",
         (model_id,),
     )
-    assert connection.post("/api/v1/agents", json={**body, "model_id": "test"}, headers=ORIGIN).status_code == 422
+    fallback = connection.post("/api/v1/agents", json={**body, "model_id": "test"}, headers=ORIGIN)
+    assert fallback.status_code == 201
+    assert connection.delete(f"/api/v1/agents/{fallback.json()['id']}", headers=ORIGIN).status_code == 200
     result = connection.post("/api/v1/agents", json=body, headers=ORIGIN)
     assert result.status_code == 201
     identifier = result.json()["id"]
