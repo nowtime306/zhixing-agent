@@ -19,7 +19,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { api } from "@/lib/api/platform";
-import { executionLabels, nodeExecutions, type NodeEvent } from "./workflow-execution";
+import { executionLabels, isWorkNode, nodeExecutions, type NodeEvent } from "./workflow-execution";
 import { upstreamSources } from "./workflow-design";
 import "./workflow-studio.css";
 
@@ -38,6 +38,8 @@ export const nodeLabels = {
   parallel: "并行子流程",
   loop: "条件循环",
   approval: "人工审批",
+  clarify: "澄清",
+  long_task: "长程任务",
   code: "Python代码",
 };
 type Kind = keyof typeof nodeLabels;
@@ -150,7 +152,7 @@ const noEvents: NodeEvent[] = [];
 const nodeGroups = [
   { name: "AI 与知识", kinds: ["llm", "agent", "rag"] },
   { name: "数据与逻辑", kinds: ["condition", "transform", "template", "subworkflow", "iteration", "parallel", "loop", "end"] },
-  { name: "工具与人工", kinds: ["mcp", "http", "approval", "code"] },
+  { name: "工具与人工", kinds: ["mcp", "http", "long_task", "clarify", "approval", "code"] },
 ];
 
 export function WorkflowEditor({
@@ -163,6 +165,8 @@ export function WorkflowEditor({
   readOnly = false,
   events = noEvents,
   runStatus,
+  traceSelection,
+  traceCanvasOnly = false,
   sidePanel,
   onSelect,
   onTestNode,
@@ -179,6 +183,8 @@ export function WorkflowEditor({
   readOnly?: boolean;
   events?: NodeEvent[];
   runStatus?: string;
+  traceSelection?: string;
+  traceCanvasOnly?: boolean;
   sidePanel?: ReactNode;
   onSelect?: (id: string) => void;
   onTestNode?: (id: string, example?: string) => void;
@@ -222,6 +228,7 @@ export function WorkflowEditor({
 
   useEffect(() => {
     const execution = nodeExecutions(events, runStatus);
+    const traversed = new Set(events.flatMap(event => event.event === "edge.taken" && event.data.edge && event.node_id === event.data.edge.source ? [edgeId(event.data.edge)] : []));
     const restored = appliedRestore.current !== restoreVersion;
     appliedRestore.current = restoreVersion;
     setNodes((previous) =>
@@ -238,7 +245,7 @@ export function WorkflowEditor({
           },
         data: { label: node.name || nodeLabels[node.kind], kind: node.kind, status: execution[node.id]?.status, duration: execution[node.id]?.duration_ms,
           onTest: onTestNode ? (id: string) => { setSelected(id); setInspectorOpen(true); onTestNode(id); } : undefined },
-        selected: node.id === selected,
+        selected: node.id === (traceSelection ?? selected),
       })),
     );
     setEdges(
@@ -249,8 +256,7 @@ export function WorkflowEditor({
         ariaLabel: `从 ${edge.source} 到 ${edge.target} 的连线`,
         sourceHandle: edge.case || "out",
         deletable: !readOnly,
-        animated: execution[edge.source]?.status === "RUNNING",
-        className: execution[edge.source]?.status === "SUCCEEDED" ? "workflow-edge-completed" : "",
+        className: traversed.has(edgeId(edge)) ? "workflow-edge-completed" : "",
         label:
           edge.case === "true"
             ? "命中"
@@ -261,8 +267,9 @@ export function WorkflowEditor({
                 : undefined,
       })),
     );
-  }, [definition, layout, selected, events, runStatus, readOnly, onTestNode, restoreVersion]);
+  }, [definition, layout, selected, events, runStatus, traceSelection, readOnly, onTestNode, restoreVersion]);
   useEffect(() => {
+    if (traceCanvasOnly) return;
     let active = true;
     Promise.all([
       api<{ items: Resource[] }>("/capabilities/knowledge"),
@@ -284,7 +291,7 @@ export function WorkflowEditor({
     return () => {
       active = false;
     };
-  }, []);
+  }, [traceCanvasOnly]);
   useEffect(() => {
     setArgumentsText(
       JSON.stringify(current?.parameters.arguments || {}, null, 2),
@@ -363,6 +370,8 @@ export function WorkflowEditor({
     const insert = !copy && !detached && previous?.kind !== "condition" && outgoing.length === 1 ? outgoing[0] : undefined;
     const parameters = kind === "transform" ? { operation: operation || "text", ...(operation === "template" ? { template: "{{input}}" } : {}) } : kind === "condition" ? { operator: "contains", value: "" }
       : kind === "loop" ? { operator: "not_empty", max_iterations: 5 } : kind === "approval" ? { prompt: "请确认是否继续" }
+      : kind === "clarify" ? { prompt: "请补充完成任务所需的信息" }
+      : kind === "long_task" ? { timeout: 300 }
       : kind === "code" ? { code: "import sys\nprint(sys.stdin.read())", timeout: 30 } : {};
     const node: WorkflowNode = { id, kind, input: previous && previous.kind !== "start" ? previous.id : "input",
       parameters: copy && current ? structuredClone(current.parameters) : parameters,
@@ -373,7 +382,7 @@ export function WorkflowEditor({
     if (insert) for (const [key, value] of Object.entries(positions)) {
       if (key !== id && value.x > position.x) positions[key] = { ...value, x: Math.min(9000, value.x + 260) };
     }
-    onChange({ ...definition, execution: ["approval", "code"].includes(kind) ? "work" : definition.execution,
+    onChange({ ...definition, execution: isWorkNode(kind) ? "work" : definition.execution,
       nodes: [...definition.nodes.map((item) => insert && item.id === insert.target && (item.input === previous?.id || previous?.kind === "start" && item.input === "input") ? { ...item, input: id } : item), node],
       edges: insert ? [...definition.edges.filter((edge) => edge !== insert), { source: insert.source, target: id }, { source: id, target: insert.target }] : definition.edges });
     onLayout(positions); setSelected(id); setPalette(false); setInspectorOpen(true); onSelect?.(id);
@@ -405,14 +414,14 @@ export function WorkflowEditor({
 
   return (
     <section
-      className={`workflow-editor${inspectorOpen || sidePanel ? " inspector-open" : ""}`}
+      className={`workflow-editor${!traceCanvasOnly && (inspectorOpen || sidePanel) ? " inspector-open" : ""}`}
       aria-label="工作流画布编辑器"
     >
       <details className="workflow-canvas-options"><summary><Settings2 size={13} />画布选项</summary><fieldset disabled={readOnly}><div className="workflow-toolbar">
         <label>执行方式<select aria-label="工作流执行方式" value={definition.execution || "readonly"}
           onChange={(event) => onChange({ ...definition, execution: event.target.value as "readonly" | "work" })}>
-          <option value="readonly" disabled={definition.nodes.some((node) => ["approval", "code"].includes(node.kind))}>只读流程</option>
-          <option value="work">持久任务（支持审批与代码）</option>
+          <option value="readonly" disabled={definition.nodes.some((node) => isWorkNode(node.kind))}>只读流程</option>
+          <option value="work">持久任务</option>
         </select></label>
         <label>
           新增节点类型
@@ -423,7 +432,7 @@ export function WorkflowEditor({
           >
             {Object.entries(nodeLabels)
               .filter(([kind]) => kind !== "start")
-              .filter(([kind]) => definition.execution === "work" || !["approval", "code"].includes(kind))
+              .filter(([kind]) => definition.execution === "work" || !isWorkNode(kind))
               .map(([kind, label]) => (
                 <option
                   value={kind}
@@ -528,7 +537,7 @@ export function WorkflowEditor({
             </div></Panel>}
           </ReactFlow>
         </div>
-        <aside className="workflow-node-settings"><header className="workflow-inspector-mobile"><span>配置与运行</span><button type="button" aria-label="关闭配置面板" onClick={() => { setInspectorOpen(false); onClosePanel?.(); }}><X size={16}/></button></header>{sidePanel || <fieldset disabled={readOnly}>
+        {!traceCanvasOnly && <aside className="workflow-node-settings"><header className="workflow-inspector-mobile"><span>配置与运行</span><button type="button" aria-label="关闭配置面板" onClick={() => { setInspectorOpen(false); onClosePanel?.(); }}><X size={16}/></button></header>{sidePanel || <fieldset disabled={readOnly}>
           {current ? (
             <>
               <div className="workflow-node-config-heading"><h3>节点配置</h3><button type="button" disabled={!onTestNode} onClick={() => onTestNode?.(current.id)}><Play size={13}/>测试此节点</button></div>
@@ -562,12 +571,14 @@ export function WorkflowEditor({
                             : kind === "loop"
                               ? { operator: "not_empty", max_iterations: 5 }
                               : kind === "approval" ? { prompt: "请确认是否继续" }
+                              : kind === "clarify" ? { prompt: "请补充完成任务所需的信息" }
+                              : kind === "long_task" ? { timeout: 300 }
                               : kind === "code" ? { code: "import sys\nprint(sys.stdin.read())", timeout: 30 }
                               : {},
                     });
                   }}
                 >
-                  {Object.entries(nodeLabels).filter(([kind]) => definition.execution === "work" || !["approval", "code"].includes(kind)).map(([kind, label]) => (
+                  {Object.entries(nodeLabels).filter(([kind]) => definition.execution === "work" || !isWorkNode(kind)).map(([kind, label]) => (
                     <option
                       value={kind}
                       key={kind}
@@ -579,6 +590,11 @@ export function WorkflowEditor({
               </label>
               {current.kind === "approval" && <label>审批说明<textarea aria-label="流程审批说明" rows={4}
                 maxLength={2000} value={text("prompt")} onChange={(event) => parameter("prompt", event.target.value)} /></label>}
+              {current.kind === "clarify" && <>
+                <label>澄清问题<textarea aria-label="澄清问题" rows={4} maxLength={2000}
+                  value={text("prompt")} onChange={(event) => parameter("prompt", event.target.value)} /></label>
+                <small>流程到达此节点后等待回复。提交的文本作为此节点输出，可由后续节点引用。</small>
+              </>}
               {current.kind === "code" && <>
                 <label>Python代码<textarea aria-label="流程Python代码" rows={10} maxLength={8000}
                   value={text("code")} onChange={(event) => parameter("code", event.target.value)} /></label>
@@ -653,15 +669,20 @@ export function WorkflowEditor({
               )}
               {current.kind === "rag" &&
                 resourceSelect("knowledge_id", "选择节点知识库", knowledge)}
-              {(current.kind === "subworkflow" ||
+              {(current.kind === "long_task" || current.kind === "subworkflow" ||
                 current.kind === "iteration" ||
                 current.kind === "loop") && (
                 <>
                   {resourceSelect(
                     "version_id",
-                    "选择已发布子流程",
+                    current.kind === "long_task" ? "选择长程任务子流程" : "选择已发布子流程",
                     workflowVersions,
                   )}
+                  {current.kind === "long_task" && <>
+                    <label>执行时间上限（秒）<input aria-label="长程任务执行时间上限" type="number" min={1} max={900}
+                      value={Number(current.parameters.timeout ?? 300)} onChange={(event) => parameter("timeout", Number(event.target.value))} /></label>
+                    <small>后台运行并记录子步骤进度。子流程成功后，输出传给下一步。</small>
+                  </>}
                   {current.kind === "iteration" && (
                     <label>
                       最多迭代项数
@@ -948,7 +969,7 @@ export function WorkflowEditor({
           ) : (
             <p>请选择一个节点进行配置。</p>
           )}</fieldset>}
-        </aside>
+        </aside>}
       </div>
     </section>
   );

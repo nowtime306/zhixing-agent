@@ -266,6 +266,7 @@ class WorkEngine:
                                         {
                                             "name": message.name,
                                             "call_id": message.tool_call_id,
+                                            "tool_status": message.status,
                                             "output": output[:8000],
                                             "truncated": len(output) > 8000,
                                         },

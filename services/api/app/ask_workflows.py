@@ -4,6 +4,7 @@ import asyncio
 import json
 from uuid import UUID, uuid4
 
+from langchain.tools import ToolRuntime
 from langchain_core.tools import StructuredTool
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,12 +17,14 @@ from app.team_context import active_member
 from app.workflow_definition import Definition
 from app.workflow_runtime import WorkflowRuntime, digest
 from app.workflow_schema import validate_text
+from app.workflow_trace_links import record_tool_link
 
 
 class WorkflowArguments(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
     version_id: UUID
     text: str = Field(min_length=1, max_length=16000)
+    tool_runtime: ToolRuntime = None
 
 
 async def check_scope(service, owner, selection, pins):
@@ -62,7 +65,7 @@ async def check_scope(service, owner, selection, pins):
 def workflow_tool(service, owner, selection, context):
     runtime = WorkflowRuntime(service.database, service.models, service, resolve_model)
 
-    async def run_workflow(version_id: UUID, text: str) -> str:
+    async def run_workflow(version_id: UUID, text: str, tool_runtime: ToolRuntime = None) -> str:
         """运行智能体已明确绑定的只读发布工作流。结构化输入使用 JSON 文本；同轮相同输入复用结果，不重放未知请求。"""
         from app.execution_policy import require_execution
 
@@ -86,6 +89,7 @@ def workflow_tool(service, owner, selection, context):
         await guard()
         fingerprint = digest([identifier, text])
         run_id = uuid4()
+        call_id = tool_runtime.tool_call_id if tool_runtime else None
         async with service.database.pool.connection() as connection:
             await connection.execute("SELECT pg_advisory_xact_lock(710033,hashtext(%s))", (str(context["id"]),))
             previous = await (
@@ -98,11 +102,14 @@ def workflow_tool(service, owner, selection, context):
             if previous:
                 if previous["status"] != "SUCCEEDED":
                     fail(409, "WORKFLOW_RESULT_UNAVAILABLE", "相同子流程尚未完成或结果未知，本轮不会再次执行")
+                await record_tool_link(connection, previous["id"], context["id"], "ask", call_id)
                 return json.dumps(
                     {"run_id": str(previous["id"]), "output": previous["output"], "reused": True}, ensure_ascii=False
                 )
             snapshot = {
                 "definition": definition.model_dump(),
+                "layout": source["layout"],
+                "revision": source["draft_revision"],
                 "model_id": source["model_id"],
                 "instructions": source["instructions"],
                 "resource_pins": pins,
@@ -115,6 +122,7 @@ def workflow_tool(service, owner, selection, context):
                 "INSERT INTO workflow_runs(id,workflow_id,status,input,snapshot) VALUES(%s,%s,'RUNNING',%s,%s)",
                 (run_id, source["workflow_id"], text, Jsonb(snapshot)),
             )
+            await record_tool_link(connection, run_id, context["id"], "ask", call_id)
         member = active_member.get() or {}
         token = active_member.set({key: value for key, value in member.items() if key in {"id", "role_name"}})
         try:

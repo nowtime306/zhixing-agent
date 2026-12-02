@@ -3,16 +3,20 @@
 import json
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import TypedDict
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.runtime import get_runtime
 
 from app.errors import APIError
-from app.workflow_definition import Definition, Node, validate
+from app.workflow_definition import Definition, Edge, Node, validate
 from app.workflow_pure_timeout import confirmed_pure_timeout
+
+node_execution_id: ContextVar[str | None] = ContextVar("workflow_node_execution_id", default=None)
 
 
 class State(TypedDict):
@@ -57,6 +61,18 @@ def compile_workflow(
     def target(identifier: str) -> str:
         return "__work_pause__" + identifier if before_node else identifier
 
+    async def record_edge(node: Node, edge: Edge) -> None:
+        await observe({"event": "edge.taken", "node_id": node.id, "kind": node.kind,
+                       "execution_id": get_runtime().execution_info.task_id, "edge": edge.model_dump()})
+
+    def dispatch(node: Node, state_key: str, cases: dict[bool, Edge]):
+        async def route(state: State) -> bool:
+            selected = state[state_key]
+            await record_edge(node, cases[selected])
+            return selected
+
+        return route
+
     def boundary(node: Node):
         async def invoke(state: State) -> dict:
             await before_node(node)
@@ -64,7 +80,7 @@ def compile_workflow(
 
         return invoke
 
-    def action(node: Node):
+    def action(node: Node, outgoing: list[Edge]):
         async def invoke(state: State) -> dict:
             source = (
                 state["last_output"]
@@ -75,7 +91,10 @@ def compile_workflow(
             )
             started = time.monotonic()
             handled = False
-            await observe({"event": "node.started", "node_id": node.id, "kind": node.kind, "input": source})
+            execution_id = get_runtime().execution_info.task_id
+            step = {"execution_id": execution_id, "node_id": node.id, "kind": node.kind}
+            await observe({"event": "node.started", **step, "input": source})
+            token = node_execution_id.set(execution_id)
             try:
                 if node.kind == "start":
                     output = state["input"]
@@ -93,8 +112,7 @@ def compile_workflow(
                 await observe(
                     {
                         "event": "node.failed",
-                        "node_id": node.id,
-                        "kind": node.kind,
+                        **step,
                         "error_code": error.code if isinstance(error, APIError) else "NODE_EXECUTION_FAILED",
                         "duration_ms": round((time.monotonic() - started) * 1000),
                     }
@@ -111,22 +129,25 @@ def compile_workflow(
                     )
                     or (node.kind == "loop" and error.code == "WORKFLOW_LOOP_LIMIT")
                 )
-                has_handler = any(edge.source == node.id and edge.case == "error" for edge in definition.edges)
+                has_handler = any(edge.case == "error" for edge in outgoing)
                 if not ((deterministic or known) and has_handler):
                     raise WorkflowNodeFailed(node.id) from error
                 output, handled = (
                     json.dumps({"error_code": error.code}) if known else '{"error_code":"TRANSFORM_FAILED"}',
                     True,
                 )
+            finally:
+                node_execution_id.reset(token)
             await observe(
                 {
                     "event": "node.handled" if handled else "node.completed",
-                    "node_id": node.id,
-                    "kind": node.kind,
+                    **step,
                     "output": output,
                     "duration_ms": round((time.monotonic() - started) * 1000),
                 }
             )
+            if len(outgoing) == 1:
+                await record_edge(node, outgoing[0])
             return {
                 "values": {**state["values"], node.id: output},
                 "failed": handled,
@@ -138,7 +159,7 @@ def compile_workflow(
         return invoke
 
     for node in definition.nodes:
-        graph.add_node(node.id, action(node))
+        graph.add_node(node.id, action(node, [edge for edge in definition.edges if edge.source == node.id]))
         if before_node:
             # A pause and a code approval must not share one node's positional interrupt values.
             graph.add_node(target(node.id), boundary(node))
@@ -150,12 +171,14 @@ def compile_workflow(
         if node.kind == "end":
             graph.add_edge(node.id, END)
         elif node.kind == "condition":
+            cases = {edge.case == "true": edge for edge in outgoing}
             graph.add_conditional_edges(
-                node.id, lambda state: state["route"], {edge.case == "true": target(edge.target) for edge in outgoing}
+                node.id, dispatch(node, "route", cases), {key: target(edge.target) for key, edge in cases.items()},
             )
         elif any(edge.case == "error" for edge in outgoing):
+            cases = {edge.case == "error": edge for edge in outgoing}
             graph.add_conditional_edges(
-                node.id, lambda state: state["failed"], {edge.case == "error": target(edge.target) for edge in outgoing}
+                node.id, dispatch(node, "failed", cases), {key: target(edge.target) for key, edge in cases.items()},
             )
         else:
             graph.add_edge(node.id, target(outgoing[0].target))

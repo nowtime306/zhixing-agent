@@ -97,17 +97,28 @@ def sample() -> int:
                        "host_available_bytes": None, "docker_total_bytes": None, "docker_used_bytes": None,
                        "margin_bytes": GIB, "probe_stage": "docker_total", "error_type": None, "status": "OK"}
         try:
-            total = int(docker(["info", "--format", "{{.MemTotal}}"]).strip())
-            observation.update(docker_total_bytes=total, probe_stage="docker_used")
-            used = sum(
-                bytes_size(line.split("/", 1)[0])
-                for line in docker(["stats", "--no-stream", "--format", "{{.MemUsage}}"]).splitlines()
-                if line.strip()
-            )
-            observation.update(docker_used_bytes=used, probe_stage="host_available")
-            available = host_available()
-            observation["host_available_bytes"] = available
-            budget = max(0, min(available, total - used) - GIB)
+            if os.getenv("PLATFORM_CAPACITY_SOURCE") == "linux_vm":
+                # Docker Desktop exposes its Linux VM's memory through procfs.
+                # Keep the worker away from the Docker control socket.
+                observation.update(probe_stage="linux_vm")
+                if os.name != "posix" or not Path("/proc/meminfo").is_file():
+                    raise OSError("Linux VM memory information is unavailable")
+                available = host_available()
+                observation["host_available_bytes"] = available
+                usable = available
+            else:
+                total = int(docker(["info", "--format", "{{.MemTotal}}"]).strip())
+                observation.update(docker_total_bytes=total, probe_stage="docker_used")
+                used = sum(
+                    bytes_size(line.split("/", 1)[0])
+                    for line in docker(["stats", "--no-stream", "--format", "{{.MemUsage}}"]).splitlines()
+                    if line.strip()
+                )
+                observation.update(docker_used_bytes=used, probe_stage="host_available")
+                available = host_available()
+                observation["host_available_bytes"] = available
+                usable = min(available, total - used)
+            budget = max(0, usable - GIB)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             budget = 0
             names = {OSError, PermissionError, FileNotFoundError, ValueError,

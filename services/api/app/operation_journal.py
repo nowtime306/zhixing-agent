@@ -18,6 +18,8 @@ def action_digest(name: str, args: dict, *, semantic_digest: str | None = None) 
 
 async def receipts(connection, approval: dict, actions: list[dict]) -> None:
     for index, action in enumerate(actions):
+        if action["name"] == "workflow_clarify":
+            continue
         semantic = None
         if action["name"] == "run_browser_skill":
             from app.resource_tools import digest

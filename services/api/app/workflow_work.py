@@ -10,10 +10,11 @@ from app.errors import APIError, fail
 from app.operation_journal import OperationJournal
 from app.permissions import require_account
 from app.work_pause import WorkPauseMiddleware
-from app.workflow_compiler import compile_workflow
-from app.workflow_definition import Definition
+from app.workflow_compiler import compile_workflow, node_execution_id
+from app.workflow_definition import NESTED_KINDS, Definition, clarification_answer
 from app.workflow_runtime import WorkflowRuntime
 from app.workflow_schema import validate_text
+from app.workflow_trace_links import record_node_event
 
 
 class WorkflowStopped(APIError):
@@ -53,8 +54,6 @@ class WorkWorkflow:
         )
 
     async def observe(self, event: dict) -> None:
-        from psycopg.types.json import Jsonb
-
         await self.authority()
         if event["event"] == "node.started":
             seen = await self.database.fetch(
@@ -65,19 +64,25 @@ class WorkWorkflow:
                 if self.execution["remaining"] <= 0:
                     fail(422, "WORKFLOW_NODE_BUDGET_EXCEEDED", "持久流程根节点预算已用完")
                 self.execution["remaining"] -= 1
-        await self.database.execute(
-            "INSERT INTO workflow_node_events(run_id,node_id,event,data) VALUES(%s,%s,%s,%s)",
-            (self.binding["workflow_run_id"], event["node_id"], event["event"], Jsonb(event)),
+        await record_node_event(
+            self.database, self.binding["workflow_run_id"], event["node_id"], event["event"], event, dedupe=True
         )
+        if event["event"] == "edge.taken":
+            return
+        node_name = next((node.name for node in self.definition.nodes if node.id == event["node_id"]), None)
+        await self.progress(event, node_name)
+
+    async def progress(self, event: dict, node_name: str | None) -> None:
         await self.engine.events.emit(self.run, "workflow.node", {
             "node_id": event["node_id"], "event": event["event"], "kind": event["kind"],
-            "node_name": next((node.name for node in self.definition.nodes if node.id == event["node_id"]), None),
+            "node_name": node_name, "execution_id": event.get("execution_id"),
             **({"error_code": event["error_code"]} if event.get("error_code") else {}),
         })
 
     async def approve(self, name: str, arguments: dict, description: str) -> None:
         answer = interrupt({"action_requests": [{"name": name, "args": arguments, "description": description}],
-                            "review_configs": [{"action_name": name, "allowed_decisions": ["approve", "reject"]}]})
+                            "review_configs": [{"action_name": name, "allowed_decisions": ["approve", "reject"]}],
+                            "workflow_execution_id": node_execution_id.get()})
         await self.authority()
         decisions = answer.get("decisions", []) if isinstance(answer, dict) else []
         if len(decisions) != 1 or decisions[0].get("type") != "approve":
@@ -85,6 +90,21 @@ class WorkWorkflow:
 
     async def execute(self, node, value: str, values: dict) -> str:
         await self.authority()
+        if node.kind == "clarify":
+            name = "workflow_clarify"
+            response = interrupt({
+                "action_requests": [{"name": name, "args": {"prompt": node.parameters["prompt"], "node_id": node.id}}],
+                "review_configs": [{"action_name": name, "allowed_decisions": ["edit", "reject"]}],
+                "workflow_execution_id": node_execution_id.get(),
+            })
+            await self.authority()
+            decisions = response.get("decisions", []) if isinstance(response, dict) else []
+            if len(decisions) != 1 or decisions[0].get("type") != "edit":
+                raise WorkflowStopped("WORKFLOW_CLARIFICATION_REJECTED", "用户结束了澄清，已停止后续节点")
+            action = decisions[0].get("edited_action", {})
+            if action.get("name") != name:
+                raise WorkflowStopped("WORKFLOW_CLARIFICATION_INVALID", "澄清回复与待处理节点不匹配")
+            return clarification_answer(action.get("args", {}).get("answer"))
         if node.kind in {"approval", "code"}:
             arguments = {"node_id": node.id, "input_digest": hashlib.sha256(value.encode()).hexdigest(),
                          "input_preview": value[:2000], "input_characters": len(value)}
@@ -113,9 +133,17 @@ class WorkWorkflow:
             return result.output
         context = {"id": self.run["id"], "mode": "work", "lease_token": self.run["lease_token"],
                    "guard": self.authority}
-        if node.kind in {"subworkflow", "iteration", "parallel", "loop"}:
-            return await self.runtime.nested(node, value, self.run["owner_id"], self.binding["workflow_run_id"],
-                self.snapshot["resource_pins"], context, self.execution, "", self.authority, [])
+        if node.kind in NESTED_KINDS:
+            timeout = asyncio.timeout(node.parameters.get("timeout", 300) if node.kind == "long_task" else None)
+            try:
+                async with timeout:
+                    return await self.runtime.nested(node, value, self.run["owner_id"], self.binding["workflow_run_id"],
+                        self.snapshot["resource_pins"], context, self.execution, "", self.authority, [],
+                        progress=self.progress if node.kind == "long_task" else None)
+            except TimeoutError:
+                if not timeout.expired():
+                    raise
+                raise WorkflowStopped("WORKFLOW_LONG_TASK_TIMEOUT", "长程任务超过配置的时间，已停止后续节点") from None
         return await self.runtime.execute(
             node, value, values, self.run["owner_id"], self.snapshot["model_id"], self.snapshot["instructions"],
             self.binding["workflow_run_id"], expected_pins=self.snapshot["resource_pins"], usage_context=context,

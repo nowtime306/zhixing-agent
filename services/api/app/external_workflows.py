@@ -12,6 +12,7 @@ from app.errors import fail
 from app.security import identity, token_digest
 from app.workflow_definition import Definition
 from app.workflow_runtime import digest
+from app.workflow_trace_links import record_tool_link
 
 router = APIRouter(tags=["工作流发布 API"])
 
@@ -121,7 +122,9 @@ async def invoke(body: InvokeInput, request: Request) -> dict:
     return await admit(body, request, await credential(request), request.headers.get("idempotency-key", ""))
 
 
-async def admit(body: InvokeInput, request: Request, key: dict, idempotency: str) -> dict:
+async def admit(
+    body: InvokeInput, request: Request, key: dict, idempotency: str, *, tool_call_id: str | None = None
+) -> dict:
     """Share bounded admission with explicitly authorized organizational callers."""
     if not idempotency or len(idempotency) > 120 or not idempotency.isascii() or any(ord(c) < 33 for c in idempotency):
         fail(422, "IDEMPOTENCY_REQUIRED", "请提供 1–120 个可见 ASCII 字符的 Idempotency-Key")
@@ -154,6 +157,8 @@ async def admit(body: InvokeInput, request: Request, key: dict, idempotency: str
         if previous:
             if previous["request_hash"] != fingerprint:
                 fail(409, "IDEMPOTENCY_CONFLICT", "同一幂等键对应的输入不同")
+            if parent := current.get("parent_work_run"):
+                await record_tool_link(connection, previous["run_id"], parent, "work", tool_call_id)
             return {"id": previous["run_id"], "replayed": True}
         count = await (
             await connection.execute(
@@ -176,6 +181,8 @@ async def admit(body: InvokeInput, request: Request, key: dict, idempotency: str
         identifier = uuid4()
         snapshot = {
             "definition": source["definition"],
+            "layout": source["layout"],
+            "revision": source["draft_revision"],
             "resource_pins": pins,
             "name": source["name"],
             "model_id": source["model_id"],
@@ -191,6 +198,8 @@ async def admit(body: InvokeInput, request: Request, key: dict, idempotency: str
             "INSERT INTO external_workflow_jobs(run_id,credential_id,idempotency_key,request_hash) VALUES(%s,%s,%s,%s)",
             (identifier, key["id"], idempotency, fingerprint),
         )
+        if parent := current.get("parent_work_run"):
+            await record_tool_link(connection, identifier, parent, "work", tool_call_id)
         await connection.execute(
             "INSERT INTO api_call_logs(credential_id,run_id,outcome) VALUES(%s,%s,'accepted')", (key["id"], identifier)
         )

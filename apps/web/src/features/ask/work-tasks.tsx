@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { api } from "@/lib/api/platform";
 import { usePagedResources } from "./use-paged-resources";
 import { WorkRunPanel } from "./work-run-panel";
@@ -15,7 +15,9 @@ type Task = {
   revision: number;
   updated_at: string;
 };
-export function WorkTasks({ repositoryPermissions = {}, canManage = true }: { repositoryPermissions?: RepositoryPermissions; canManage?: boolean }) {
+export function WorkTasks({ repositoryPermissions = {}, canManage = true, traceSource }: {
+  repositoryPermissions?: RepositoryPermissions; canManage?: boolean; traceSource?: { resource_id: string; id: string };
+}) {
   const [showEditor, setShowEditor] = useState(false);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Task | null>(null);
@@ -25,6 +27,15 @@ export function WorkTasks({ repositoryPermissions = {}, canManage = true }: { re
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [initialRun, setInitialRun] = useState("");
+  useEffect(() => {
+    if (!traceSource) return;
+    const controller = new AbortController();
+    api<Task>(`/work-tasks/${traceSource.resource_id}`, { signal: controller.signal })
+      .then(task => { if (!controller.signal.aborted) { setInitialRun(traceSource.id); setSelected(task); } })
+      .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
+    return () => controller.abort();
+  }, [traceSource]);
   function clear() {
     setShowEditor(false);
     setEditing(null);
@@ -69,11 +80,13 @@ export function WorkTasks({ repositoryPermissions = {}, canManage = true }: { re
       <label className="resource-list-search"><input aria-label="搜索任务" placeholder="搜索任务标题或目标" value={query} onChange={(event) => setQuery(event.target.value)}/><span>已加载 {items.length} 个任务</span></label>
       {selected && (
         <WorkRunPanel
-          key={selected.id}
+          key={`${selected.id}:${initialRun}`}
           task={selected}
+          initialRunId={initialRun}
           repositoryPermissions={repositoryPermissions}
           close={() => {
             setSelected(null);
+            setInitialRun("");
             void reload();
           }}
         />

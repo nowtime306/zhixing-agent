@@ -28,12 +28,14 @@ def decode_cursor(value: str | None, owner: UUID, scope: str) -> tuple[datetime 
         fail(422, "INVALID_CURSOR", "分页位置无效，请刷新列表后重试")
 
 
-def page(rows: list[dict], limit: int, owner: UUID, scope: str, *, time_key: str = "created_at") -> dict:
+def page(
+    rows: list[dict], limit: int, owner: UUID, scope: str, *, time_key: str = "created_at", id_key: str = "id"
+) -> dict:
     items = rows[:limit]
     cursor = None
     if len(rows) > limit:
         last = items[-1]
         cursor = base64.urlsafe_b64encode(json.dumps({
-            "owner": str(owner), "scope": scope, "time": last[time_key].isoformat(), "id": str(last["id"]),
+            "owner": str(owner), "scope": scope, "time": last[time_key].isoformat(), "id": str(last[id_key]),
         }).encode()).decode()
     return {"items": items, "next_cursor": cursor}

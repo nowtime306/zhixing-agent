@@ -5,6 +5,9 @@ import json
 from uuid import UUID, uuid4
 
 import pytest
+from langchain_core.messages import AIMessage
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode
 from test_api import ORIGIN
 from test_api import client as client
 from test_workflow_composition import create, definition, publish
@@ -63,6 +66,42 @@ def test_ask_workflow_tool_reuses_result_and_rechecks_grant(client):
     with pytest.raises(APIError) as error:
         connection.portal.call(tool.ainvoke, {"version_id": version, "text": "hello"})
     assert error.value.code == "WORKFLOW_REVOKED"
+
+
+def test_trace_links_each_real_tool_call_to_the_same_reused_workflow(client):
+    connection, app = client
+    _, version = publish(connection, definition(operation="upper"))
+    run, _, tool = tool_context(connection, app, version)
+    assert set(tool.tool_call_schema.model_json_schema()["properties"]) == {"version_id", "text"}
+    builder = StateGraph(MessagesState)
+    builder.add_node("tools", ToolNode([tool]))
+    builder.add_edge(START, "tools")
+    builder.add_edge("tools", END)
+    graph = builder.compile()
+    task = connection.portal.call(app.state.db.fetch, "SELECT conversation_id FROM task_runs WHERE id=%s", (run,))[0]
+    conversation = task["conversation_id"]
+
+    async def call(call_id):
+        request = AIMessage(content="", tool_calls=[{"name": "run_workflow", "id": call_id,
+                                                     "args": {"version_id": version, "text": "hello"}}])
+        result = await graph.ainvoke({"messages": [request]})
+        await app.state.runtime.record_updates(UUID(run), conversation, {"tools": result})
+        return json.loads(result["messages"][-1].content)
+
+    first = connection.portal.call(call, "call-one")
+    second = connection.portal.call(call, "call-two")
+    assert second["reused"] and second["run_id"] == first["run_id"]
+    root = "/api/v1/execution-traces"
+    parent = connection.get(f"{root}/ask/{run}")
+    assert parent.status_code == 200, parent.text
+    child = connection.get(f"{root}/workflow/{first['run_id']}").json()
+    assert parent.json()["trace_id"] == child["trace_id"]
+    assert child["root"]["id"] == run and child["anchor"]["id"] == first["run_id"]
+    evidence = connection.get(f"{root}/ask/{run}/evidence").json()
+    assert evidence["workflow_calls"] == [{"call_id": call_id, "workflow_run_id": first["run_id"]}
+                                          for call_id in ("call-one", "call-two")]
+    steps = connection.get(f"{root}/ask/{run}/steps").json()["items"]
+    assert [step["data"]["call_id"] for step in steps if step["event"] == "tool.completed"] == ["call-one", "call-two"]
 
 
 def test_ask_tool_rejects_hidden_resource_expansion_and_cancel(client):

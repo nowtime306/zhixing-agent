@@ -7,6 +7,7 @@ import { TaskFiles, ArtifactPreview } from "./task-files";
 import { AgentVersionPicker } from "./agent-versions";
 import { DraftEstimate, WorkTokenUsage } from "./token-usage";
 import { RunDiagnostics } from "./run-diagnostics";
+import { TraceEntry } from "./execution-trace";
 import { BrowserWorkbench } from "./browser-workbench";
 import { WorkflowApproval } from "./workflow-approval";
 import { BrowserSkillApproval } from "./browser-skill-approval";
@@ -91,6 +92,8 @@ const labels: Record<string, string> = {
 };
 const workflowErrors: Record<string, string> = {
   WORKFLOW_APPROVAL_REJECTED: "此流程操作未获批准，后续节点没有执行。",
+  WORKFLOW_CLARIFICATION_REJECTED: "已结束澄清，后续节点没有执行。",
+  WORKFLOW_LONG_TASK_TIMEOUT: "长程任务超过配置时间，后续节点没有执行。",
   WORKFLOW_CODE_FAILED: "流程代码返回失败，已停止后续节点；请查看操作输出。",
   WORKFLOW_CODE_OUTPUT_LIMIT: "流程代码输出过长或被截断，已停止后续节点。",
   WORKFLOW_CODE_FILE_UNSAFE: "代码或输入路径无法安全写入，脚本没有执行。",
@@ -101,10 +104,12 @@ const workflowErrors: Record<string, string> = {
 
 export function WorkRunPanel({
   task,
+  initialRunId = "",
   close,
   repositoryPermissions = {},
 }: {
   task: { id: string; title: string; revision: number; workflow_task?: boolean };
+  initialRunId?: string;
   close: () => void;
   repositoryPermissions?: RepositoryPermissions;
 }) {
@@ -132,7 +137,7 @@ export function WorkRunPanel({
   const [runs, setRuns] = useState<Run[]>([]);
   const [runCursor, setRunCursor] = useState<string | null>(null), [historyLoading, setHistoryLoading] = useState(false);
   const olderLoaded = useRef(false);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(initialRunId);
   const [run, setRun] = useState<Run | null>(null);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
@@ -488,9 +493,11 @@ export function WorkRunPanel({
           <h3>执行进度</h3>
           {run && (
             <>
-              <p role="status">{labels[run.status] || run.status}</p>
+              <p role="status">{run.status === "WAITING_APPROVAL" && approvals.some((item) => !item.decision &&
+                item.payload.action_requests[0]?.name === "workflow_clarify") ? "等待补充" : labels[run.status] || run.status}</p>
               <WorkTokenUsage run={run.id} active={["PENDING", "RUNNING"].includes(run.status)} />
               {run.environment === "browser" && (run.allow_local_browser ? <p>此运行允许已绑定的技能使用本机专用浏览器。请核对下方完整路径审批与执行凭据；该浏览器无网络硬隔离。</p> : <BrowserWorkbench key={run.id} run={run.id} status={run.status} />)}
+              <TraceEntry id={run.id} mode="work"/>
               <RunDiagnostics id={run.id} mode="work" active={["PENDING", "RUNNING"].includes(run.status)} />
               {run.model_calls !== undefined && (
                 <p>
@@ -671,7 +678,35 @@ export function WorkRunPanel({
           <h3>待审批操作</h3>
           {approvals
             .filter((a) => !a.decision)
-            .map((approval) => (
+            .map((approval) => {
+              const prompt = approval.payload.action_requests[0];
+              if (prompt?.name === "workflow_clarify") {
+                const answer = edits[approval.id] || "";
+                const disabled = busy || run?.status !== "WAITING_APPROVAL" ||
+                  new Date(approval.expires_at).getTime() <= approvalCheckedAt;
+                const respond = (decision: "edit" | "reject") => void action(() =>
+                  api(`/work-approvals/${approval.id}/decisions`, {
+                    method: "POST",
+                    body: JSON.stringify({
+                      digest: approval.digest, decision,
+                      ...(decision === "edit" ? {
+                        edited_actions: [{ name: "workflow_clarify", args: { answer } }],
+                      } : {}),
+                    }),
+                  }),
+                );
+                return <article key={approval.id}>
+                  <strong>需要补充信息</strong>
+                  <p>{String(prompt.args.prompt)}</p>
+                  <label>澄清回复<textarea aria-label="澄清回复" maxLength={4000} rows={4}
+                    value={answer} disabled={disabled}
+                    onChange={(event) => setEdits((current) => ({ ...current, [approval.id]: event.target.value }))} /></label>
+                  <p>有效至 {new Date(approval.expires_at).toLocaleString("zh-CN")}</p>
+                  <button type="button" disabled={disabled || !answer.trim()} onClick={() => respond("edit")}>提交回复并继续</button>
+                  <button type="button" disabled={disabled} onClick={() => respond("reject")}>结束流程</button>
+                </article>;
+              }
+              return (
               <article key={approval.id}>
                 {approval.payload.action_requests.map((request, index) => (
                   <div key={index}>
@@ -786,7 +821,8 @@ export function WorkRunPanel({
                   </button>
                 ))}
               </article>
-            ))}
+              );
+            })}
           {recovery?.sessions.some((session) => session.data_lost) && (
             <p role="alert">
               保留的执行环境已过期，未成功导出的文件无法恢复。已保存成果仍可下载。

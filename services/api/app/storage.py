@@ -31,7 +31,7 @@ class Database:
     def __init__(self, url: str) -> None:
         self.pool = HistoryConnectionPool(url, open=False, min_size=1, max_size=8, kwargs={"row_factory": dict_row})
 
-    async def fetch(self, sql: str, params: tuple = ()) -> list[dict]:
+    async def fetch(self, sql: str, params: tuple | dict = ()) -> list[dict]:
         """Fetch rows in a short transaction."""
         async with self.pool.connection() as connection:
             cursor = await connection.execute(sql, params)

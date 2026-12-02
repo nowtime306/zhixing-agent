@@ -5,6 +5,7 @@ import { api } from "@/lib/api/platform";
 import { useRunSnapshot, useLiveSnapshot } from "./run-snapshot";
 import { TeamProgress } from "./agent-team";
 import { RunConfigurations } from "./run-configurations";
+import { TraceEntry } from "./execution-trace";
 
 type Call = {
   call_id: string;
@@ -114,6 +115,7 @@ export function RunDiagnostics({
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>运行诊断</summary>
+      {open && <TraceEntry mode={mode} id={id}/>}
       {open && (
         <DiagnosticContent
           key={id}

@@ -15,7 +15,8 @@ def draft():
 
 def test_partial_draft_saves_but_cannot_run_or_publish_and_single_node_does_not_unlock_it(client):
     connection, _ = client
-    body = {"name": "画布草稿-" + str(uuid4()), "model_id": "test", "definition": draft()}
+    layout = {"upper": {"x": 21, "y": 36}}
+    body = {"name": "画布草稿-" + str(uuid4()), "model_id": "test", "definition": draft(), "layout": layout}
     assert connection.post("/api/v1/workflows", json=body, headers=ORIGIN).status_code == 422
     result = connection.post("/api/v1/workflows", json={**body, "allow_incomplete": True}, headers=ORIGIN)
     assert result.status_code == 201
@@ -35,8 +36,12 @@ def test_partial_draft_saves_but_cannot_run_or_publish_and_single_node_does_not_
     assert connection.post(prefix + "/publish", json={"revision": 1}, headers=ORIGIN).status_code == 422
     assert connection.post(prefix + "/nodes/upper/test-runs",
         json={"text": "hello", "revision": 2}, headers=ORIGIN).status_code == 409
-    updated = {**body, "revision": 1, "allow_incomplete": True}
+    updated = {**body, "revision": 1, "allow_incomplete": True, "layout": {"upper": {"x": 99, "y": 80}}}
+    updated["definition"]["nodes"][1]["name"] = "更新后的名称"
     assert connection.put(prefix, json=updated, headers=ORIGIN).status_code == 200
+    old = connection.get(prefix + "/runs", params={"run_id": run["id"]}).json()["items"][0]["snapshot"]
+    assert old["layout"] == layout
+    assert old["canvas_definition"]["nodes"][1]["name"] != "更新后的名称"
     assert connection.post(prefix + "/test-runs", json={"text": "hello", "revision": 1},
         headers=ORIGIN).status_code == 409
     username = "studio-private-" + str(uuid4())
@@ -95,7 +100,9 @@ def test_client_run_identifier_correlates_live_events_and_duplicate_request_neve
         "revision": 1}, headers=ORIGIN)
     assert response.status_code == 200 and response.json()["id"] == identifier
     events = connection.get(prefix + "/runs/" + identifier + "/events").json()["items"]
-    assert len(events) == 4 and {event["node_id"] for event in events} == {"start", "end"}
+    assert len(events) == 5 and {event["node_id"] for event in events} == {"start", "end"}
+    edge = next(event for event in events if event["event"] == "edge.taken")
+    assert edge["data"]["edge"] == {"source": "start", "target": "end", "case": None}
     duplicate = connection.post(prefix + "/test-runs", json={"text": "second", "run_id": identifier,
         "revision": 1}, headers=ORIGIN)
     assert duplicate.status_code == 409 and duplicate.json()["error"]["code"] == "WORKFLOW_RUN_EXISTS"

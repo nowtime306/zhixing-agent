@@ -328,7 +328,7 @@ class Runtime:
                     await self.event(
                         run_id,
                         "tool.interrupted" if message.additional_kwargs.get("result_unknown") else "tool.completed",
-                        {"name": message.name, "call_id": message.tool_call_id},
+                        {"name": message.name, "call_id": message.tool_call_id, "tool_status": message.status},
                     )
                 await self.event(
                     run_id,

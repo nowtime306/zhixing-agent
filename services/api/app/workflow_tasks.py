@@ -74,7 +74,8 @@ async def start_task(
     task_id, run_id, workflow_run = uuid4(), uuid4(), run_identifier or uuid4()
     revision = source["draft_revision"] if body.version else body.revision
     snapshot = {"name": source["name"], "instructions": source["instructions"], "model_id": source["model_id"],
-                "revision": revision, "definition": definition.model_dump(), "resource_pins": pins,
+                "revision": revision, "definition": definition.model_dump(),
+                "layout": source["layout"], "resource_pins": pins,
                 "parent_work_run": str(run_id),
                 **({"debug_node_id": node_id, "canvas_definition": source["definition"]} if node_id else {}),
                 **({"published_version": body.version} if body.version else {})}

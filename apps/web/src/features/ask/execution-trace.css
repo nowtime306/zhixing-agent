@@ -1,0 +1,41 @@
+.execution-trace {
+  box-sizing: border-box;
+  width: min(1440px, 97vw);
+  max-width: 100%;
+  max-height: 92vh;
+  overflow: auto;
+  padding: 20px;
+  margin: auto;
+  border: 1px solid var(--border, #d7dedb);
+  border-radius: 14px;
+  background: var(--background, #fff);
+  color: var(--foreground, #182522);
+}
+.execution-trace::backdrop { background: #14282380; }
+.execution-trace-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.execution-trace button,
+.execution-trace-filters button {
+  border: 1px solid var(--border, #d7dedb);
+  border-radius: 6px;
+  padding: 5px 9px;
+  cursor: pointer;
+}
+.execution-trace button[aria-pressed="true"] { background: #d7eee2; color: #134330; }
+.execution-trace-summary { display: grid; gap: 6px; margin: 14px 0; overflow-wrap: anywhere; }
+.execution-trace-runs, .execution-trace-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 12px 0; }
+.execution-trace-filters label { display: grid; gap: 4px; }
+.execution-trace-filters input, .execution-trace-filters select { min-height: 34px; border: 1px solid var(--border, #d7dedb); border-radius: 6px; padding: 4px 8px; }
+.execution-trace-columns { display: grid; grid-template-columns: minmax(230px, 1fr) minmax(220px, 1fr); gap: 12px; }
+.execution-trace-columns:has(.execution-trace-canvas) { grid-template-columns: minmax(210px, 1fr) minmax(330px, 2fr) minmax(200px, 1fr); }
+.execution-trace-columns > section { min-width: 0; border: 1px solid var(--border, #d7dedb); padding: 10px; border-radius: 8px; }
+.execution-trace-columns h3 { margin-bottom: 8px; }
+.execution-trace-columns ol { padding-left: 16px; }
+.execution-trace-step { display: grid; gap: 4px; margin-bottom: 8px; }
+.execution-trace-step button { justify-self: start; text-align: left; }
+.execution-trace-step small { overflow-wrap: anywhere; }
+.execution-trace-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.execution-trace-detail code { overflow-wrap: anywhere; }
+.execution-trace-canvas .workflow-editor { height: 480px; min-height: 360px; grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 850px) {
+  .execution-trace-columns, .execution-trace-columns:has(.execution-trace-canvas) { grid-template-columns: minmax(0, 1fr); }
+}

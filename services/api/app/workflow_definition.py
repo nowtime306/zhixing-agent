@@ -10,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.workflow_schema import validate_schema
 
+WORK_KINDS = {"approval", "code", "clarify", "long_task"}
+NESTED_KINDS = {"subworkflow", "iteration", "parallel", "loop", "long_task"}
+
 TEMPLATE_TOKEN = re.compile(r"(?<!\{)\{\{([A-Za-z][A-Za-z0-9_-]{0,39})\}\}(?!\})")
 
 KINDS = (
@@ -27,6 +30,8 @@ KINDS = (
     "parallel",
     "loop",
     "approval",
+    "clarify",
+    "long_task",
     "code",
 )
 PARAMETERS = {
@@ -44,6 +49,8 @@ PARAMETERS = {
     "parallel": {"version_ids"},
     "loop": {"version_id", "max_iterations", "operator", "value"},
     "approval": {"prompt"},
+    "clarify": {"prompt"},
+    "long_task": {"version_id", "timeout"},
     "code": {"code", "timeout"},
 }
 
@@ -67,6 +74,8 @@ class Node(BaseModel):
         "parallel",
         "loop",
         "approval",
+        "clarify",
+        "long_task",
         "code",
     ]
     input: str = "input"
@@ -186,7 +195,7 @@ def node_preview(
                  Edge(source=selected.id, target=other.id, case="false")]
     if end.kind == "end" and selected.kind != "end":
         end.input = selected.id
-    return Definition(execution="work" if selected.kind in {"code", "approval"} else "readonly",
+    return Definition(execution="work" if selected.kind in WORK_KINDS else "readonly",
                       nodes=nodes, edges=edges, node_budget=max(4, definition.node_budget),
                       model_calls=definition.model_calls, token_limit=definition.token_limit)
 
@@ -195,10 +204,11 @@ def parameters(node: Node) -> None:
     values = node.parameters
     if values.keys() - PARAMETERS[node.kind]:
         raise ValueError(f"节点 {node.id} 存在不支持的参数")
-    if node.kind == "approval":
+    if node.kind in {"approval", "clarify"}:
         prompt = values.get("prompt")
         if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 2000:
-            raise ValueError("人工审批需要1–2000字的说明")
+            label = "人工审批需要1–2000字的说明" if node.kind == "approval" else "澄清节点需要填写1–2000字的问题"
+            raise ValueError(label)
     if node.kind == "code":
         import ast
 
@@ -242,8 +252,12 @@ def parameters(node: Node) -> None:
         if (not isinstance(values.get("tool"), str) or not values["tool"].strip()
                 or not isinstance(values.get("arguments", {}), dict)):
             raise ValueError("MCP 工具名称或参数格式无效")
-    if node.kind in {"subworkflow", "iteration", "loop"}:
+    if node.kind in NESTED_KINDS - {"parallel"}:
         UUID(str(values.get("version_id", "")))
+    if node.kind == "long_task":
+        timeout = values.get("timeout", 300)
+        if type(timeout) is not int or not 1 <= timeout <= 900:
+            raise ValueError("长程任务执行时间必须为1–900秒的整数")
     if node.kind == "loop":
         maximum = values.get("max_iterations", 5)
         if type(maximum) is not int or not 1 <= maximum <= 10:
@@ -260,6 +274,12 @@ def parameters(node: Node) -> None:
             UUID(str(identifier))
 
 
+def clarification_answer(value) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > 4000:
+        raise ValueError("澄清回复必须为1–4000字的非空文本")
+    return value.strip()
+
+
 class NodeStructureError(ValueError):
     """Keep strict validation compatible while locating a known graph node."""
 
@@ -274,8 +294,8 @@ def inspect_definition(definition: Definition) -> tuple[list[str], list[dict]]:
         raise ValueError("工作流定义超过大小限制")
     validate_schema(definition.input_schema)
     validate_schema(definition.output_schema)
-    if definition.execution != "work" and any(node.kind in {"approval", "code"} for node in definition.nodes):
-        raise ValueError("人工审批和代码节点只能在持久任务模式运行")
+    if definition.execution != "work" and any(node.kind in WORK_KINDS for node in definition.nodes):
+        raise ValueError("人工审批、代码、澄清和长程任务节点只能在持久任务模式运行")
     issues = []
     nodes = {node.id: node for node in definition.nodes}
     if len(nodes) != len(definition.nodes) or "input" in nodes:

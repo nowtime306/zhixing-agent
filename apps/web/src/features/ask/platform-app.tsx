@@ -43,6 +43,7 @@ import { ModelSettings } from "@/features/settings/model-settings";
 import { ModelRoutes } from "@/features/settings/model-routes";
 import { CapabilityCenter } from "@/features/capabilities/capability-center";
 import { RunHistory } from "./run-history";
+import { ExecutionTraceProvider, tracesEnabled, type TraceRun } from "./execution-trace";
 import { AgentSettings, Agent } from "./agent-settings";
 import { AgentVersionPicker } from "./agent-versions";
 import { Workflows } from "./workflows";
@@ -151,6 +152,7 @@ export function PlatformApp() {
   const pushedUsage = runSnapshot?.usage as { runs: Usage[]; total: Usage } | undefined;
   const usage = pushedUsage ?? loadedUsage;
   const [section, setSection] = useState("智能对话");
+  const [traceSource, setTraceSource] = useState<TraceRun>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [nativeSearch, setNativeSearch] = useState(true);
@@ -566,12 +568,16 @@ export function PlatformApp() {
     if (mode === "监测大盘") return can("monitoring.read");
     if (mode === "自动任务") return can("automation.read");
     if (mode === "能力中心") return ["knowledge.read", "skills.read", "tools.read", "memory.read", "evaluation.read"].some(can);
+    if (mode === "运行记录" && tracesEnabled) return ["chat.read", "work.read", "workflows.read"].some(can);
     const required: Record<string,string> = {"代码仓库":"repositories.read","智能对话":"chat.read","任务工作台":"work.read","工作流":"workflows.read","运行记录":"chat.read","智能体管理":"agents.read","语音合成":"media.read","图片理解":"media.read","运营管理":"operations.read","组织管理":"organizations.read"};
     return !required[mode] || can(required[mode]);
   });
 
   return (
-    <div
+    <ExecutionTraceProvider onOpenSource={source => {
+      if (source.mode === "ask") { setTraceSource(undefined); setSection("智能对话"); void openConversation(source.resource_id); }
+      else { setTraceSource(source); setSection(source.mode === "work" ? "任务工作台" : "工作流"); }
+    }}><div
       className={`platform-shell ${menuOpen ? "sidebar-open" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
     >
       {menuOpen && (
@@ -614,7 +620,7 @@ export function PlatformApp() {
               aria-label={mode}
               title={mode}
               aria-current={section === mode ? "page" : undefined}
-              onClick={() => { setSection(mode); setMenuOpen(false); }}
+              onClick={() => { setTraceSource(undefined); setSection(mode); setMenuOpen(false); }}
               className={section === mode ? "active" : ""}
             >
               {createElement(navigationIcons[mode] || MessageSquare, {
@@ -729,11 +735,12 @@ export function PlatformApp() {
           <MonitoringDashboard canManage={can("monitoring.manage")} />
         ) : section === "工作流" ? (
           <Workflows models={models} canManage={can("workflows.manage")} canExecute={can("workflows.execute")} canRunWork={can("work.read") && can("work.manage") && can("work.execute")}
+            traceSource={traceSource?.mode === "workflow" ? traceSource : undefined}
             repositoryPermissions={{ read: can("repositories.read"), use: can("repositories.use"), publish: can("repositories.publish") }} />
         ) : section === "代码仓库" ? (
           <RepositorySettings canManage={can("repositories.manage")} />
         ) : section === "任务工作台" ? (
-          <WorkTasks canManage={can("work.manage")} repositoryPermissions={{ read: can("repositories.read"), use: can("repositories.use"), publish: can("repositories.publish") }} />
+          <WorkTasks canManage={can("work.manage")} traceSource={traceSource?.mode === "work" ? traceSource : undefined} repositoryPermissions={{ read: can("repositories.read"), use: can("repositories.use"), publish: can("repositories.publish") }} />
         ) : section === "语音合成" ? (
           <Speech />
         ) : section === "图片理解" ? (
@@ -1079,7 +1086,7 @@ export function PlatformApp() {
           </RunSnapshotContext.Provider>
         )}
       </main>
-    </div>
+    </div></ExecutionTraceProvider>
   );
 }
 

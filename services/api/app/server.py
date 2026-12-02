@@ -14,6 +14,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="启动本机平台 API，可指定隔离恢复副本的环境文件")
     parser.add_argument("--env-file", type=Path)
     parser.add_argument("--port", type=int, default=8100)
+    parser.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("端口应为 1024–65535")
@@ -24,7 +25,7 @@ def main() -> None:
     factory = asyncio.SelectorEventLoop if sys.platform == "win32" else asyncio.new_event_loop
     from app.main import app
 
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port, timeout_graceful_shutdown=15))
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, timeout_graceful_shutdown=15))
 
     async def serve():
         async def watch():

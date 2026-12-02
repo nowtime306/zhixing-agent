@@ -25,6 +25,7 @@ from app.permissions import require_account
 from app.security import identity
 from app.work_artifacts import WorkArtifacts
 from app.work_network import domain, policy
+from app.workflow_definition import clarification_answer
 from app.workspace_rpc import parts
 
 router = APIRouter(prefix="/api/v1", tags=["任务执行"])
@@ -48,7 +49,7 @@ class StartWork(BaseModel):
 
 class EditedAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Literal["execute", "delete"]
+    name: Literal["execute", "delete", "workflow_clarify"]
     args: dict
 
 
@@ -326,16 +327,25 @@ async def decide(identifier: UUID, body: Decision, request: Request) -> dict:
         ).hexdigest()
         if body.digest != digest or approval["digest"] != digest:
             fail(409, "APPROVAL_CHANGED", "审批参数已变化，请重新查看")
+        original = approval["payload"]["action_requests"]
+        if body.decision == "approve" and any(action["name"] == "workflow_clarify" for action in original):
+            fail(422, "WORKFLOW_CLARIFICATION_REQUIRED", "请填写澄清回复后继续流程")
         edited = [action.model_dump() for action in body.edited_actions] if body.edited_actions else None
         if body.decision == "edit":
-            original = approval["payload"]["action_requests"]
             if not edited or len(edited) != len(original):
                 fail(422, "APPROVAL_EDIT_INVALID", "修改后的操作数量必须与待审批操作一致")
             for old, new in zip(original, edited, strict=True):
                 if old["name"] != new["name"]:
                     fail(422, "APPROVAL_EDIT_INVALID", "不能更换操作类型")
                 arguments = new["args"]
-                if new["name"] == "execute":
+                if new["name"] == "workflow_clarify":
+                    if set(arguments) != {"answer"}:
+                        fail(422, "WORKFLOW_CLARIFICATION_INVALID", "澄清节点只接受回复文本")
+                    try:
+                        arguments["answer"] = clarification_answer(arguments["answer"])
+                    except ValueError as error:
+                        fail(422, "WORKFLOW_CLARIFICATION_INVALID", str(error))
+                elif new["name"] == "execute":
                     command = arguments.get("command")
                     if (
                         not {"command"} <= set(arguments) <= {"command", "timeout"}

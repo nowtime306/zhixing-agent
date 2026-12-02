@@ -40,6 +40,9 @@ async def test_persistent_approval_interrupt_is_not_a_node_failure_or_a_replayed
     result = await compile_workflow(definition, execute, observe, checkpointer=saver).ainvoke(
         Command(resume={first["__interrupt__"][0].id: True}), config)
     assert result["output"] == "ONCE" and counts == {"before": 1, "approved": 1}
+    review = [event for event in events if event["node_id"] == "review"]
+    assert len({event["execution_id"] for event in review}) == 1
+    assert [event["event"] for event in review].count("edge.taken") == 1
 
 
 def branched():
@@ -111,6 +114,13 @@ async def test_real_langgraph_runs_only_the_selected_branch(value, expected, exc
     result = await graph.ainvoke({"input": value, "values": {}, "output": "", "route": False})
     assert result["output"] == expected
     assert excluded not in {event["node_id"] for event in observed}
+    choice = [event for event in observed if event["event"] == "edge.taken" and event["node_id"] == "choose"]
+    assert [event["edge"] for event in choice] == [
+        {"source": "choose", "target": "yes" if excluded == "no" else "no",
+         "case": "true" if excluded == "no" else "false"},
+    ]
+    choose_started = next(event for event in observed if event["node_id"] == "choose")
+    assert choice[0]["execution_id"] == choose_started["execution_id"]
     assert observed[-1]["event"] == "node.completed"
 
 
@@ -145,6 +155,8 @@ async def test_deterministic_error_branch_runs_without_repeating_failed_node():
     assert result["output"] == '{"error_code":"TRANSFORM_FAILED"}'
     assert called == ["parse"] and observed[-1]["node_id"] == "failed"
     assert any(event["event"] == "node.handled" for event in observed)
+    recovered = [event for event in observed if event["event"] == "edge.taken" and event["node_id"] == "parse"]
+    assert [event["edge"]["target"] for event in recovered] == ["failed"]
     graph.nodes[1].kind = "llm"
     graph.nodes[1].parameters = {}
     with pytest.raises(ValueError):

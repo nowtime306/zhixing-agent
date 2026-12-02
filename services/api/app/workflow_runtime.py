@@ -4,12 +4,11 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from psycopg.types.json import Jsonb
 
 from app.capabilities import CapabilityService
 from app.config import ModelConfig
@@ -21,10 +20,11 @@ from app.native_search import model_search_tools
 from app.safe_http import destination, fetch_public_text
 from app.storage import Database
 from app.usage import UsageRecorder
-from app.workflow_compiler import compile_workflow, condition
-from app.workflow_definition import Definition, Node, render_template, validate
+from app.workflow_compiler import compile_workflow, condition, node_execution_id
+from app.workflow_definition import NESTED_KINDS, Definition, Node, render_template, validate
 from app.workflow_pure_timeout import run_pure_transform
 from app.workflow_schema import parse_json, validate_text
+from app.workflow_trace_links import record_node_event
 
 
 def digest(value: object) -> str:
@@ -143,14 +143,14 @@ class WorkflowRuntime:
             fail(422, "WORKFLOW_WORK_REQUIRED", "此工作流需要持久任务与人工审批，不能通过只读或短流程入口执行")
         pins = {key: {} for key in ("models", "retrieval_models", "agents", "skills", "mcp", "knowledge")}
         await self.model_pin(default_model, pins)
-        nested = [node for node in definition.nodes if node.kind in {"subworkflow", "iteration", "parallel", "loop"}]
+        nested = [node for node in definition.nodes if node.kind in NESTED_KINDS]
         if nested:
             pins["workflows"] = {}
         if nested and len(path) >= 2:
             fail(422, "WORKFLOW_NESTING_LIMIT", "子流程最多嵌套两层")
         for node in definition.nodes:
             values = node.parameters
-            if node.kind in {"subworkflow", "iteration", "parallel", "loop"}:
+            if node.kind in NESTED_KINDS:
                 identifiers = values["version_ids"] if node.kind == "parallel" else [values["version_id"]]
                 for identifier in identifiers:
                     if identifier in path:
@@ -217,6 +217,8 @@ class WorkflowRuntime:
         usage_context: dict | None = None,
         execution: dict | None = None,
         prefix: str = "",
+        progress: Callable[[dict, str | None], Awaitable[None]] | None = None,
+        trace_scope: str | None = None,
     ) -> str:
         from app.resource_runtime import resource_run
 
@@ -251,17 +253,22 @@ class WorkflowRuntime:
                     if execution["remaining"] <= 0:
                         fail(422, "WORKFLOW_NODE_BUDGET_EXCEEDED", "根流程节点执行预算已用完")
                     execution["remaining"] -= 1
-                event = {**event, "node_id": prefix + event["node_id"]}
-                await self.database.execute(
-                    "INSERT INTO workflow_node_events(run_id,node_id,event,data) VALUES(%s,%s,%s,%s)",
-                    (run_id, event["node_id"], event["event"], Jsonb(event)),
-                )
+                event = {**event, "canvas_node_id": event["node_id"], "node_id": prefix + event["node_id"],
+                         **({"scope_id": trace_scope} if trace_scope else {})}
+                await record_node_event(self.database, run_id, event["node_id"], event["event"], event)
+                if progress and event["event"] != "edge.taken":
+                    node_name = next(
+                        (node.name for node in definition.nodes if prefix + node.id == event["node_id"]), None
+                    )
+                    await progress(event, node_name)
 
             async def execute(node, value, values):
                 await authority()
-                if node.kind in {"subworkflow", "iteration", "parallel", "loop"}:
+                if node.kind in NESTED_KINDS:
                     return await self.nested(
-                        node, value, owner, run_id, expected_pins, context, execution, prefix, authority, callbacks
+                        node, value, owner, run_id, expected_pins, context, execution, prefix, authority, callbacks,
+                        progress=progress,
+                        trace_scope=trace_scope,
                     )
                 return await self.execute(
                     node,
@@ -285,9 +292,21 @@ class WorkflowRuntime:
             await authority()
             return result["output"]
 
-    async def nested(self, node, value, owner, run_id, pins, context, execution, prefix, guard, callbacks):
+    async def nested(
+        self, node, value, owner, run_id, pins, context, execution, prefix, guard, callbacks, *,
+        progress: Callable[[dict, str | None], Awaitable[None]] | None = None,
+        trace_scope: str | None = None,
+    ):
+        execution_id = node_execution_id.get()
+
         async def child(identifier, source, index, *, parallel=False):
             published = await self.published(identifier, owner)
+            scope = str(uuid4())
+            await record_node_event(self.database, run_id, prefix + node.id, "workflow.entered", {
+                    "scope_id": scope, "parent_scope_id": trace_scope, "parent_execution_id": execution_id,
+                    "iteration": index + 1, "kind": node.kind, "version": published["version"],
+                    "name": published["name"], "definition": published["definition"], "layout": published["layout"],
+            })
             return await self.run(
                 Definition.model_validate(published["definition"]),
                 owner,
@@ -301,9 +320,11 @@ class WorkflowRuntime:
                 usage_context={**context, "parallel_active": parallel or context.get("parallel_active", False)},
                 execution=execution,
                 prefix=f"{prefix}{node.id}.{index}.",
+                progress=progress,
+                trace_scope=scope,
             )
 
-        if node.kind == "subworkflow":
+        if node.kind in {"subworkflow", "long_task"}:
             return await child(node.parameters["version_id"], value, 0)
         if node.kind == "loop":
             maximum = node.parameters.get("max_iterations", 5)
@@ -311,10 +332,10 @@ class WorkflowRuntime:
                 await guard()
                 value = await child(node.parameters["version_id"], value, index)
                 matched = condition(node, value)
-                await self.database.execute(
-                    "INSERT INTO workflow_node_events(run_id,node_id,event,data) VALUES(%s,%s,'loop.progress',%s)",
-                    (run_id, prefix + node.id, Jsonb({"iteration": index + 1, "maximum": maximum, "matched": matched})),
-                )
+                await record_node_event(self.database, run_id, prefix + node.id, "loop.progress", {
+                    "iteration": index + 1, "maximum": maximum, "matched": matched,
+                    "execution_id": execution_id, **({"scope_id": trace_scope} if trace_scope else {}),
+                })
                 if matched:
                     return value
             fail(422, "WORKFLOW_LOOP_LIMIT", "条件循环已达到次数上限，仍未满足停止条件；未自动继续")

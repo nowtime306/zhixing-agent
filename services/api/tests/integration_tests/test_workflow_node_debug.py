@@ -54,11 +54,14 @@ def test_each_readonly_node_isolated_with_real_events(client, monkeypatch, kind)
                               json={"mcp_ids": [str(server)]}).status_code == 200
         parameters = {"server_id": str(server), "tool": "lookup", "arguments": {"query": {"ref": "other"}}}
 
-        async def invoke(server, name, arguments, *, expected_pin=None):
-            assert expected_pin and arguments == {"query": "explicit test variable"}
+        async def invoke(server_id, name, arguments, *, resolved_server, expected_tool, before_call):
+            assert server_id == str(resolved_server["id"]) == str(server)
+            assert name == expected_tool["name"] == "lookup" and expected_tool["read_only"]
+            assert arguments == {"query": "explicit test variable"}
+            await before_call()
             return "local MCP result"
 
-        app.state.mcp.invoke = invoke
+        monkeypatch.setattr(app.state.mcp, "invoke", invoke)
     node = {"id": "target", "kind": kind, "input": "unavailable", "parameters": parameters}
     nodes = [node] if kind == "start" else [{"id": "start", "kind": "start"}, node]
     if kind != "end":

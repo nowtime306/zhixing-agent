@@ -116,12 +116,19 @@ def test_progressive_loop_converges_and_keeps_per_round_evidence(client):
     )
     response = run(connection, identifier, "aaaaaaaa")
     assert response.status_code == 200 and response.json()["output"] == "a"
-    progress = [item["data"] for item in events(connection, identifier, response) if item["event"] == "loop.progress"]
+    records = events(connection, identifier, response)
+    progress = [{key: item["data"][key] for key in ("iteration", "maximum", "matched")}
+                for item in records if item["event"] == "loop.progress"]
     assert progress == [
         {"iteration": 1, "maximum": 3, "matched": False},
         {"iteration": 2, "maximum": 3, "matched": False},
         {"iteration": 3, "maximum": 3, "matched": True},
     ]
+    entries = [item["data"] for item in records if item["event"] == "workflow.entered"]
+    assert len(entries) == len({item["scope_id"] for item in entries}) == 3
+    assert len({item["parent_execution_id"] for item in entries}) == 1
+    assert all(any(item["data"].get("scope_id") == entry["scope_id"] and item["event"] == "edge.taken"
+                   for item in records) for entry in entries)
 
 
 def test_loop_limit_is_not_success_unless_explicitly_handled(client):

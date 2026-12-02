@@ -397,12 +397,14 @@ def create_app(
         )
 
     register_routes(app)
+    from app.execution_trace_api import router as execution_trace_router
     from app.resource_configuration_api import router as configuration_router
     from app.resource_recovery_api import router as resource_recovery_router
     from app.resource_trace_api import router as resource_trace_router
 
     app.include_router(configuration_router)
     app.include_router(resource_trace_router)
+    app.include_router(execution_trace_router)
     app.include_router(resource_recovery_router)
     from app.repository_actions import router as repository_actions_router
     from app.repository_api import router as repository_router

@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Plus, Play, Save, Upload, Settings2, History, Workflow as WorkflowIcon, Trash2, X, Undo2, Redo2, ListChecks, LayoutGrid } from "lucide-react";
 import { api } from "@/lib/api/platform";
 import { usePagedResources, type ResourcePage } from "./use-paged-resources";
@@ -11,7 +11,7 @@ import { WorkRunPanel } from "./work-run-panel";
 import { RepositoryPicker, type RepositoryPermissions } from "./repository-picker";
 import { WorkflowEditor, initialDefinition, nodeLabels, type WorkflowDefinition, type WorkflowLayout } from "./workflow-editor";
 import { WorkflowRunTrace } from "./workflow-run-trace";
-import { executionLabels, nodeExecutions, type NodeEvent, type WorkflowRun } from "./workflow-execution";
+import { executionLabels, isWorkNode, nodeExecutions, type NodeEvent, type WorkflowRun } from "./workflow-execution";
 import { arrangeWorkflow, nodeReferences, workflowTemplates } from "./workflow-design";
 import { useWorkflowHistory } from "./use-workflow-history";
 import { WorkflowVariables } from "./workflow-variables";
@@ -33,8 +33,9 @@ function blankDefinition(): WorkflowDefinition {
 }
 const terminal = (run: WorkflowRun) => ["SUCCEEDED", "FAILED", "CANCELLED", "NEEDS_REVIEW"].includes(run.status);
 
-export function Workflows({ models, canManage = true, canExecute = true, canRunWork = true, repositoryPermissions = {} }: {
+export function Workflows({ models, canManage = true, canExecute = true, canRunWork = true, repositoryPermissions = {}, traceSource }: {
   models: Model[]; canManage?: boolean; canExecute?: boolean; canRunWork?: boolean; repositoryPermissions?: RepositoryPermissions;
+  traceSource?: { resource_id: string; id: string };
 }) {
   const [query, setQuery] = useState("");
   const { items, reload, more, cursor, loading, error: listError } = usePagedResources<Workflow>("/workflows", query);
@@ -143,6 +144,18 @@ export function Workflows({ models, canManage = true, canExecute = true, canRunW
     setLive(false); setInput(""); setSchemaInvalid(false); setGraphInvalid(false);
     nodeInputs.current = {}; setNodeInput(""); setNodeVariables({});
   }
+  useEffect(() => {
+    if (!traceSource) return;
+    const controller = new AbortController();
+    api<Workflow>(`/workflows/${traceSource.resource_id}`, { signal: controller.signal })
+      .then(item => {
+        if (controller.signal.aborted) return;
+        open(item, "test");
+        setActiveRunId(traceSource.id);
+      })
+      .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
+    return () => controller.abort();
+  }, [traceSource]);
   const dirty = !!opened && JSON.stringify([name, instructions, model, definition, layout]) !==
     JSON.stringify([opened.name, opened.instructions, opened.model_id, opened.definition, opened.layout]);
   async function persist(): Promise<Workflow> {
@@ -309,7 +322,7 @@ export function Workflows({ models, canManage = true, canExecute = true, canRunW
   }
   const selectedVersion = versions.find((item) => String(item.version) === version);
   const debugDefinition = definition.nodes.find((node) => node.id === debugNode);
-  const debugWork = !!debugDefinition && ["code", "approval"].includes(debugDefinition.kind);
+  const debugWork = !!debugDefinition && isWorkNode(debugDefinition.kind);
   const variableReferences = debugDefinition ? nodeReferences(debugDefinition).filter(reference => reference !== debugDefinition.input) : [];
   function openNodeTest(id: string, example?: string) {
     if (debugNode) nodeInputs.current[debugNode] = { text: nodeInput, variables: nodeVariables };
@@ -345,9 +358,16 @@ export function Workflows({ models, canManage = true, canExecute = true, canRunW
   }
   const selectedExecution = version ? selectedVersion?.execution || "readonly" : definition.execution || "readonly";
   const inputSchema = (version ? selectedVersion?.input_schema : definition.input_schema || { type: "string" }) as InputSchema | undefined;
-  const canvasDefinition = versionPreview ? versionPreview.canvas_definition || versionPreview.definition : traceMode && viewRun ? viewRun.snapshot?.canvas_definition || viewRun.snapshot?.definition || definition
+  const traceDefinition = viewRun?.snapshot?.canvas_definition || viewRun?.snapshot?.definition;
+  const recordedLayout = viewRun?.snapshot?.layout ?? viewRun?.published_layout;
+  const traceLayout = useMemo(() => {
+    if (!traceDefinition || Object.keys(recordedLayout || {}).length) return recordedLayout || {};
+    try { return arrangeWorkflow(traceDefinition); }
+    catch { return {}; }
+  }, [recordedLayout, traceDefinition]);
+  const canvasDefinition = versionPreview ? versionPreview.canvas_definition || versionPreview.definition : traceMode ? traceDefinition || { ...blankDefinition(), nodes: [], edges: [] }
     : version ? selectedVersion?.canvas_definition || selectedVersion?.definition || definition : definition;
-  const canvasLayout = versionPreview ? versionPreview.layout || {} : version ? selectedVersion?.layout || {} : layout;
+  const canvasLayout = versionPreview ? versionPreview.layout || {} : traceMode ? traceLayout : version ? selectedVersion?.layout || {} : layout;
   const locked = !canManage || busy || live || traceMode || !!version || !!versionPreview || previewLoading;
   const canPublish = canManage && !dirty && opened?.tested_revision === opened?.revision && !version && !versionPreview && !previewLoading &&
     (!traceMode || viewRun?.snapshot?.revision === opened?.revision && !viewRun?.snapshot?.debug_node_id);
@@ -401,7 +421,7 @@ export function Workflows({ models, canManage = true, canExecute = true, canRunW
     {!runs.length && <p>尚无运行记录。</p>}{runs.map((run) => <article className="workflow-history-item" data-run-id={run.id} key={run.id}>
       <button type="button" disabled={testing || live} onClick={() => { editMode(); setActiveRunId(run.id); setEvents([]); setViewRun(null); setPanel("test"); setTraceNode(""); setError(""); setPollError(""); }}>
         <strong>{executionLabels[run.work_status || run.status] || "状态未知"}</strong><small>{new Date(run.created_at).toLocaleString("zh-CN")}</small>
-        <span>{run.snapshot?.debug_node_id ? "单节点测试" : run.snapshot?.published_version ? `已发布版本 ${run.snapshot.published_version}` : `草稿修订 ${run.snapshot?.revision ?? "未知"}`}</span>
+        <span>{run.snapshot?.debug_node_id ? "单节点测试" : run.snapshot?.published_version ? `已发布版本 ${run.snapshot.published_version}` : `草稿修订 ${run.snapshot?.revision ?? "未知"}`}</span><small>查看轨迹</small>
       </button></article>)}
     {runCursor && <button type="button" disabled={historyLoading} onClick={() => void moreRuns()}>加载更早工作流运行</button>}
     <button type="button" className="workflow-secondary" onClick={() => setPanel("versions")}>查看版本历史</button></div>;
@@ -417,7 +437,11 @@ export function Workflows({ models, canManage = true, canExecute = true, canRunW
         <label>节点测试输入<textarea aria-label="节点测试输入" required maxLength={16000} value={nodeInput} disabled={busy || live} onChange={(event) => setNodeInput(event.target.value)}/></label>
         {variableReferences.map((reference) => <label key={reference}>变量 {reference} 的测试值（可留空测试空文本）<textarea aria-label={`变量 ${reference} 的测试值`} maxLength={16000} disabled={busy || live}
           value={nodeVariables[reference] || ""} onChange={(event) => setNodeVariables((values) => ({ ...values, [reference]: event.target.value }))}/></label>)}
-        {debugWork && <p className="workflow-panel-help">此节点创建独立测试任务；请在任务详情确认审批后执行。</p>}</>
+        {debugWork && <p className="workflow-panel-help">{debugDefinition.kind === "clarify"
+          ? "此节点创建独立测试任务。在任务详情填写澄清回复后继续。"
+          : debugDefinition.kind === "long_task"
+            ? "此节点创建独立测试任务。在任务详情查看子流程的执行进度。"
+            : "此节点创建独立测试任务；请在任务详情确认审批后执行。"}</p>}</>
         : inputSchema ? <WorkflowInputForm key={`${opened.id}:${version}`} schema={inputSchema} text={input} change={setInput} onInvalid={setFormInvalid} disabled={busy || live}/> : <p>正在读取版本输入结构…</p>}
       {selectedExecution === "work" && !debugNode && <>{repositoryPermissions.use && <RepositoryPicker value={repository} onChange={setRepository}/>}
         <label>代码联网域名<input aria-label="流程代码授权域名" disabled={busy || live} value={networkDomains} onChange={(event) => setNetworkDomains(event.target.value)}/></label>
@@ -430,7 +454,10 @@ export function Workflows({ models, canManage = true, canExecute = true, canRunW
     {resultTab === "variables" ? <WorkflowVariables key={viewRun?.id || "empty"} run={viewRun} events={events}
       reusable={!!viewRun && canExecute && !busy && !live && !dirty && !version && viewRun.snapshot?.revision === opened.revision}
       onReuse={id => void reuseNodeInput(id, viewRun || undefined)}/>
-      : <WorkflowRunTrace run={viewRun} events={events} selected={traceNode} onSelect={setTraceNode} onTask={(id) => void showTask(id)}/>}
+      : <WorkflowRunTrace run={viewRun} events={events} selected={traceNode} onSelect={id => {
+        setTraceNode(id);
+        if (traceDefinition?.nodes.some(node => node.id === id)) setFocusRequest(previous => ({ id, sequence: (previous?.sequence || 0) + 1 }));
+      }} onTask={(id) => void showTask(id)}/>}
     </form>
   </div>;
   const checklist = <section className="workflow-panel-content" aria-label="流程检查结果"><h2>流程检查</h2><p className="workflow-panel-help">仅检查当前配置，不调用模型或工具，不代表资源已就绪；执行和发布仍会检查实时权限与资源。</p>
@@ -458,11 +485,11 @@ export function Workflows({ models, canManage = true, canExecute = true, canRunW
         <button type="button" className="workflow-secondary" disabled={!canExecute || busy || live || !opened.current_published_version} onClick={() => void runCurrentPublished()}><Play size={14}/>运行当前发布版</button>
         <button type="button" className="settings-primary" disabled={busy || live || graphInvalid || schemaInvalid || !canPublish} title={canPublish ? "发布已通过整体测试的修订" : "请先保存并通过整个流程测试"} onClick={() => void publish()}><Upload size={14}/>发布版本</button></div>
     </header>
-    {(traceMode || version || versionPreview || previewLoading) && <div className="workflow-snapshot-banner"><span>{previewLoading ? "正在读取历史版本…" : versionPreview ? `预览历史 v${versionPreview.version}，当前草稿编辑保留。` : traceMode ? "正在查看运行时画布快照，节点参数只读。" : `已发布版本 ${version} · 只读画布`}</span><button disabled={busy || live} onClick={editMode}>返回编辑</button></div>}
+    {(traceMode || version || versionPreview || previewLoading) && <div className="workflow-snapshot-banner"><span>{previewLoading ? "正在读取历史版本…" : versionPreview ? `预览历史 v${versionPreview.version}，当前草稿编辑保留。` : traceMode ? !traceDefinition ? "当时的流程定义未记录，可查看已记录的步骤。" : !Object.keys(recordedLayout || {}).length ? "当时的画布坐标未保存，已自动排列。" : "正在查看运行时画布快照，节点参数只读。" : `已发布版本 ${version} · 只读画布`}</span><button disabled={busy || live} onClick={editMode}>返回编辑</button></div>}
     {(error || notice) && <div className={error ? "workflow-studio-message platform-error" : "workflow-studio-message"} role={error ? "alert" : "status"}>{error || notice}</div>}
     {linkedDraft && <div className="workflow-version-linked"><span>独立草稿：{linkedDraft.name}</span><button type="button" disabled={busy || live || dirty} title={dirty ? "请先保存当前草稿，再打开副本" : "打开独立草稿"} onClick={() => void versionAction(async () => { const fresh = await api<Workflow>(`/workflows/${linkedDraft.id}`); open(fresh); })}>打开副本</button>{dirty && <small>保存当前编辑后可打开副本。</small>}</div>}
-    {versionPreview?.schema_supported === false ? <div className="workflow-version-unsupported">{versionsPanel}</div> : <WorkflowEditor key={`${opened.id}:${versionPreview ? `preview-${versionPreview.version}` : previewLoading ? "preview-loading" : version ? `published-${version}` : "draft"}`} definition={canvasDefinition} layout={canvasLayout} models={models} onChange={changeDefinition} onLayout={changeLayout} onInvalid={invalid => { if (!versionPreview && !previewLoading) setGraphInvalid(invalid); }} focusRequest={focusRequest} restoreVersion={restoreVersion}
-      readOnly={locked} events={traceMode ? events : undefined} runStatus={traceMode ? viewRun?.work_status || viewRun?.status : undefined}
+    {versionPreview?.schema_supported === false ? <div className="workflow-version-unsupported">{versionsPanel}</div> : <WorkflowEditor key={`${opened.id}:${traceMode ? viewRun?.id : versionPreview ? `preview-${versionPreview.version}` : previewLoading ? "preview-loading" : version ? `published-${version}` : "draft"}`} definition={canvasDefinition} layout={canvasLayout} models={models} onChange={changeDefinition} onLayout={changeLayout} onInvalid={invalid => { if (!versionPreview && !previewLoading) setGraphInvalid(invalid); }} focusRequest={focusRequest} restoreVersion={restoreVersion}
+      readOnly={locked} events={traceMode ? events : undefined} traceSelection={traceMode ? traceNode : undefined} runStatus={traceMode ? viewRun?.work_status || viewRun?.status : undefined}
       sidePanel={panel === "settings" ? settings : panel === "history" ? history : panel === "test" ? testingPanel : panel === "check" ? checklist : panel === "versions" ? versionsPanel : undefined}
       onSelect={(id) => { if (traceMode) { setTraceNode(id); setPanel("test"); } else setPanel("node"); }}
       onTestNode={canExecute && !busy && !live && !version && !versionPreview && !previewLoading && (!traceMode ||

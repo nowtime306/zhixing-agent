@@ -14,6 +14,7 @@ from app.list_pagination import decode_cursor, page
 from app.security import identity
 from app.workflow_compiler import WorkflowNodeFailed
 from app.workflow_definition import (
+    WORK_KINDS,
     Definition,
     Position,
     configuration_issues,
@@ -220,11 +221,14 @@ async def runs(identifier: UUID, request: Request, before: str | None = None, ru
     scope = "workflow-runs:" + str(identifier)
     timestamp, cursor_id = decode_cursor(before, user["id"], scope)
     rows = await request.app.state.db.fetch(
-        "SELECT f.*,wr.task_id,wr.status AS work_status,coalesce(wr.id,f.id) AS routing_run_id,"
+        "SELECT f.*,v.layout AS published_layout,wr.task_id,wr.status AS work_status,"
+        "coalesce(wr.id,f.id) AS routing_run_id,"
         "EXISTS(SELECT 1 FROM model_route_selections s WHERE s.run_id=coalesce(wr.id,f.id) "
         "AND s.owner_id=%s) AS routed FROM workflow_runs f "
         "LEFT JOIN work_run_workflows wf ON wf.workflow_run_id=f.id "
         "LEFT JOIN work_queue_runs wr ON wr.id=wf.run_id "
+        "LEFT JOIN workflow_versions v ON v.workflow_id=f.workflow_id "
+        "AND to_jsonb(v.version)=f.snapshot->'published_version' AND NOT (f.snapshot ? 'layout') "
         "WHERE f.workflow_id=%s AND (%s::uuid IS NULL OR f.id=%s) "
         "AND (%s::timestamptz IS NULL OR (f.created_at,f.id)<(%s,%s::uuid)) "
         "ORDER BY f.created_at DESC,f.id DESC LIMIT 51",
@@ -396,6 +400,7 @@ async def execute(
         "model_id": source["model_id"],
         "revision": revision,
         "definition": definition.model_dump(),
+        "layout": source["layout"],
         "resource_pins": pins,
         **({"published_version": source["version"], "model_revision": source["model_revision"]} if published else {}),
         **({"debug_node_id": node_id, "debug_variables": variables or {},
@@ -460,7 +465,7 @@ async def test_node(identifier: UUID, node_id: str, body: NodeTestInput, request
     if body.revision != workflow["revision"]:
         fail(409, "WORKFLOW_CONFLICT", "草稿已改变，请刷新后测试")
     selected = next((node for node in workflow["definition"]["nodes"] if node["id"] == node_id), None)
-    if selected and selected["kind"] in {"code", "approval"}:
+    if selected and selected["kind"] in WORK_KINDS:
         from app.workflow_tasks import TaskRunInput, start_task
 
         return await start_task(identifier, TaskRunInput(text=body.text, revision=body.revision), request,

@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, Request
+from langchain.tools import ToolRuntime
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
@@ -95,6 +96,7 @@ class WorkflowInput(BaseModel):
     token: UUID
     version_id: UUID
     text: str = Field(min_length=1, max_length=16000)
+    tool_call_id: str | None = Field(default=None, max_length=512)
 
 
 class LeaseInput(BaseModel):
@@ -139,7 +141,8 @@ async def invoke_workflow(identifier: UUID, body: WorkflowInput, request: Reques
         )
     )[0]
     fingerprint = hashlib.sha256(body.text.encode()).hexdigest()
-    return await admit(InvokeInput(text=body.text), request, key, str(body.version_id) + ":" + fingerprint)
+    return await admit(InvokeInput(text=body.text), request, key, str(body.version_id) + ":" + fingerprint,
+                       tool_call_id=body.tool_call_id)
 
 
 @router.post("/{identifier}/workflows/{run_id}/status")
@@ -165,7 +168,7 @@ class WorkWorkflows:
         self.internal_api_url = validate_internal_api_url(internal_api_url)
 
     def tool(self):
-        async def invoke_workflow(version_id: str, text: str) -> str:
+        async def invoke_workflow(version_id: str, text: str, tool_runtime: ToolRuntime = None) -> str:
             """调用智能体明确绑定的发布工作流。version_id 必须从授权清单选取；text 为输入文本。"""
             if version_id not in self.run["agent_snapshot"].get("workflow_version_ids", []):
                 raise ValueError("Workflow version is not granted")
@@ -173,7 +176,8 @@ class WorkWorkflows:
             async with httpx.AsyncClient(timeout=20, follow_redirects=False, trust_env=False,
                                          headers={"Origin": self.origin}) as client:
                 result = await client.post(
-                    base, json={"token": str(self.run["lease_token"]), "version_id": version_id, "text": text}
+                    base, json={"token": str(self.run["lease_token"]), "version_id": version_id, "text": text,
+                                "tool_call_id": tool_runtime.tool_call_id if tool_runtime else None}
                 )
                 if result.status_code != 202:
                     raise RuntimeError("Workflow admission failed or permission revoked")
